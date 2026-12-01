@@ -4,6 +4,7 @@ import {
   SupabaseAdminConfigurationError,
 } from "@/lib/supabase-admin";
 import {
+  assertSandboxMode,
   getPayPalAccessToken,
   PayPalApiError,
   PayPalAuthenticationError,
@@ -11,24 +12,37 @@ import {
   paypalRequest,
   type PayPalOrder,
 } from "@/lib/paypal-server";
+import {
+  getSandboxTestProductId,
+  isFreshSandboxOrder,
+  isSandboxTestProduct,
+  parseSandboxOrderRequest,
+} from "@/lib/paypal-sandbox";
 
 export const runtime = "nodejs";
-
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type OrderRecord = {
   request_id: string;
   paypal_order_id: string;
   product_id: string;
   status: string;
+  created_at: string;
 };
 
 function orderErrorResponse(error: unknown) {
   if (error instanceof SupabaseAdminConfigurationError) {
-    return NextResponse.json({ error: error.message }, { status: 503 });
+    console.error("PayPal: configuración de Supabase incompleta.", error.message);
+    return NextResponse.json(
+      { error: "Los pagos están temporalmente no disponibles. Contacta a la tienda." },
+      { status: 503 },
+    );
   }
   if (error instanceof PayPalConfigurationError) {
-    return NextResponse.json({ error: error.message }, { status: 503 });
+    console.error("PayPal: configuración incompleta.", error.message);
+    return NextResponse.json(
+      { error: "Los pagos están temporalmente no disponibles por una configuración pendiente." },
+      { status: 503 },
+    );
   }
   if (error instanceof PayPalAuthenticationError) {
     return NextResponse.json({ error: error.message }, { status: 502 });
@@ -53,6 +67,19 @@ function orderErrorResponse(error: unknown) {
 }
 
 export async function POST(request: Request) {
+  try {
+    assertSandboxMode();
+  } catch (error) {
+    return orderErrorResponse(error);
+  }
+
+  let sandboxProductId: string;
+  try {
+    sandboxProductId = getSandboxTestProductId();
+  } catch (error) {
+    return orderErrorResponse(error);
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -60,28 +87,37 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "La solicitud no contiene JSON válido." }, { status: 400 });
   }
 
-  if (!body || typeof body !== "object") {
-    return NextResponse.json({ error: "Solicitud inválida." }, { status: 400 });
+  const parsedRequest = parseSandboxOrderRequest(body, sandboxProductId);
+  if (!parsedRequest.ok) {
+    return NextResponse.json({ error: parsedRequest.message }, { status: parsedRequest.status });
   }
-
-  const { productId, requestId } = body as {
-    productId?: unknown;
-    requestId?: unknown;
-  };
-  if (
-    typeof productId !== "string" ||
-    !uuidPattern.test(productId) ||
-    typeof requestId !== "string" ||
-    !uuidPattern.test(requestId)
-  ) {
-    return NextResponse.json({ error: "Producto o referencia de compra inválidos." }, { status: 400 });
-  }
+  const { productId, requestId } = parsedRequest;
 
   try {
     const supabase = createSupabaseAdmin();
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("id, name, slug, price, stock, published")
+      .eq("id", sandboxProductId)
+      .maybeSingle();
+
+    if (productError) {
+      console.error("No se pudo validar el producto Sandbox:", productError.message);
+      return NextResponse.json(
+        { error: "No se pudo verificar el producto de demostración." },
+        { status: 503 },
+      );
+    }
+    if (!isSandboxTestProduct(product, sandboxProductId)) {
+      return NextResponse.json(
+        { error: "El producto de demostración no está configurado en Supabase." },
+        { status: 503 },
+      );
+    }
+
     const { data: existingOrder, error: existingOrderError } = await supabase
       .from("orders")
-      .select("request_id, paypal_order_id, product_id, status")
+      .select("request_id, paypal_order_id, product_id, status, created_at")
       .eq("request_id", requestId)
       .maybeSingle<OrderRecord>();
 
@@ -99,23 +135,15 @@ export async function POST(request: Request) {
           { status: 409 },
         );
       }
+      if (!isFreshSandboxOrder(existingOrder.created_at)) {
+        return NextResponse.json(
+          { error: "La orden de demostración venció. Actualiza la página para iniciar otra compra." },
+          { status: 409 },
+        );
+      }
       return NextResponse.json({ orderId: existingOrder.paypal_order_id });
     }
 
-    const { data: product, error: productError } = await supabase
-      .from("products")
-      .select("id, name, price, stock, published")
-      .eq("id", productId)
-      .eq("published", true)
-      .maybeSingle();
-
-    if (productError) {
-      console.error("No se pudo validar el producto:", productError.message);
-      throw new Error("No se pudo validar el producto en Supabase.");
-    }
-    if (!product) {
-      return NextResponse.json({ error: "Producto no disponible." }, { status: 404 });
-    }
     if (product.stock <= 0) {
       return NextResponse.json({ error: "Producto sin stock." }, { status: 409 });
     }
@@ -126,7 +154,7 @@ export async function POST(request: Request) {
     }
 
     const amountUsd = (Number(product.price) * exchangeRate).toFixed(2);
-    if (!Number.isFinite(Number(amountUsd)) || Number(amountUsd) <= 0) {
+    if (!Number.isFinite(Number(amountUsd)) || Number(amountUsd) < 0.01) {
       return NextResponse.json({ error: "El monto de pago calculado no es válido." }, { status: 400 });
     }
 

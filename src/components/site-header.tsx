@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ExternalLink, ShoppingBag } from "lucide-react";
+import { TrackedAnchor } from "@/components/analytics";
 import { siteConfig } from "@/lib/site";
 
 export function SiteHeader() {
@@ -11,25 +12,25 @@ export function SiteHeader() {
           <span>CoolerZone</span>
         </Link>
         <nav className="main-nav" aria-label="Navegación principal">
-          <Link href="/#catalogo">Catálogo</Link>
-          <Link href="/#contacto">Contacto</Link>
+          <TrackedAnchor href="/#catalogo" analyticsEvent="navigation_click" analyticsParameters={{ destination: "catalog" }}>Catálogo</TrackedAnchor>
+          <TrackedAnchor href="/#contacto" analyticsEvent="navigation_click" analyticsParameters={{ destination: "contact" }}>Contacto</TrackedAnchor>
         </nav>
         <div className="social-links" aria-label="Redes sociales">
           {siteConfig.instagramUrl && (
-            <a href={siteConfig.instagramUrl} target="_blank" rel="noreferrer" aria-label="Instagram de CoolerZone">
+            <TrackedAnchor href={siteConfig.instagramUrl} target="_blank" rel="noreferrer" aria-label="Instagram de CoolerZone" analyticsEvent="social_click" analyticsParameters={{ network: "instagram" }}>
               <ExternalLink size={18} />
               <span className="social-label">Instagram</span>
-            </a>
+            </TrackedAnchor>
           )}
           {siteConfig.facebookUrl && (
-            <a href={siteConfig.facebookUrl} target="_blank" rel="noreferrer" aria-label="Facebook de CoolerZone">
+            <TrackedAnchor href={siteConfig.facebookUrl} target="_blank" rel="noreferrer" aria-label="Facebook de CoolerZone" analyticsEvent="social_click" analyticsParameters={{ network: "facebook" }}>
               <ExternalLink size={18} />
               <span className="social-label">Facebook</span>
-            </a>
+            </TrackedAnchor>
           )}
-          <Link className="header-bag" href="/#catalogo" aria-label="Ver catálogo">
+          <TrackedAnchor className="header-bag" href="/#catalogo" aria-label="Ver catálogo" analyticsEvent="navigation_click" analyticsParameters={{ destination: "catalog" }}>
             <ShoppingBag size={18} />
-          </Link>
+          </TrackedAnchor>
         </div>
       </div>
     </header>

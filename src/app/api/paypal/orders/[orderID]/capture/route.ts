@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import {
   createSupabaseAdmin,
   SupabaseAdminConfigurationError,
 } from "@/lib/supabase-admin";
 import {
+  assertSandboxMode,
   getPayPalAccessToken,
   PayPalApiError,
   PayPalAuthenticationError,
@@ -13,6 +15,12 @@ import {
   type PayPalOrder,
   type PayPalRefund,
 } from "@/lib/paypal-server";
+import {
+  getSandboxTestProductId,
+  isAuthorizedSandboxOrder,
+  isFreshSandboxOrder,
+  isSandboxTestProduct,
+} from "@/lib/paypal-sandbox";
 
 export const runtime = "nodejs";
 
@@ -23,18 +31,26 @@ type OrderRecord = {
   paypal_capture_id: string | null;
   paypal_capture_request_id: string;
   paypal_refund_request_id: string;
-  product_id: string | null;
+  product_id: string;
   product_name: string;
   quantity: number;
+  unit_price_bob: number;
+  exchange_rate: number;
   amount_usd: number;
   currency_code: string;
   status: string;
+  created_at: string;
 };
 
 type FinalizeResult = {
   order_status: string;
   order_id: string;
 };
+
+function revalidateCatalog() {
+  revalidatePath("/", "page");
+  revalidatePath("/productos/[slug]", "page");
+}
 
 function extractCapture(paypalOrder: PayPalOrder): PayPalCapture | null {
   return paypalOrder.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
@@ -50,13 +66,15 @@ function amountMatches(amount: { currency_code?: string; value?: string } | unde
 }
 
 function validatePayPalOrder(paypalOrder: PayPalOrder, order: OrderRecord) {
-  const unit = paypalOrder.purchase_units?.find(
-    (purchaseUnit) =>
-      purchaseUnit.custom_id === order.product_id &&
-      purchaseUnit.reference_id === order.product_id,
-  );
+  const purchaseUnits = paypalOrder.purchase_units;
+  if (!purchaseUnits || purchaseUnits.length !== 1) return false;
+  const [unit] = purchaseUnits;
 
-  return Boolean(unit && amountMatches(unit.amount, order));
+  return Boolean(
+    unit.custom_id === order.product_id &&
+    unit.reference_id === order.product_id &&
+    amountMatches(unit.amount, order),
+  );
 }
 
 async function finalizeOrder(
@@ -149,10 +167,18 @@ async function refundPendingResponse(
 
 function captureErrorResponse(error: unknown) {
   if (error instanceof SupabaseAdminConfigurationError) {
-    return NextResponse.json({ error: error.message }, { status: 503 });
+    console.error("PayPal capture: configuración de Supabase incompleta.", error.message);
+    return NextResponse.json(
+      { error: "No se pudo confirmar el pago por una configuración temporal del servidor." },
+      { status: 503 },
+    );
   }
   if (error instanceof PayPalConfigurationError) {
-    return NextResponse.json({ error: error.message }, { status: 503 });
+    console.error("PayPal capture: configuración incompleta.", error.message);
+    return NextResponse.json(
+      { error: "No se pudo confirmar el pago por una configuración temporal del servidor." },
+      { status: 503 },
+    );
   }
   if (error instanceof PayPalAuthenticationError) {
     return NextResponse.json({ error: error.message }, { status: 502 });
@@ -180,6 +206,14 @@ export async function POST(
   _request: Request,
   { params }: { params: Promise<{ orderID: string }> },
 ) {
+  let sandboxProductId: string;
+  try {
+    assertSandboxMode();
+    sandboxProductId = getSandboxTestProductId();
+  } catch (error) {
+    return captureErrorResponse(error);
+  }
+
   const { orderID } = await params;
   if (!orderID || orderID.length > 64) {
     return NextResponse.json({ error: "Orden inválida." }, { status: 400 });
@@ -189,7 +223,7 @@ export async function POST(
     const supabase = createSupabaseAdmin();
     const { data: order, error: orderError } = await supabase
       .from("orders")
-      .select("id, request_id, paypal_order_id, paypal_capture_id, paypal_capture_request_id, paypal_refund_request_id, product_id, product_name, quantity, amount_usd, currency_code, status")
+      .select("id, request_id, paypal_order_id, paypal_capture_id, paypal_capture_request_id, paypal_refund_request_id, product_id, product_name, quantity, unit_price_bob, exchange_rate, amount_usd, currency_code, status, created_at")
       .eq("paypal_order_id", orderID)
       .maybeSingle<OrderRecord>();
 
@@ -200,7 +234,40 @@ export async function POST(
     if (!order) {
       return NextResponse.json({ error: "Orden no encontrada." }, { status: 404 });
     }
+
+    if (
+      order.product_id !== sandboxProductId ||
+      order.quantity !== 1 ||
+      order.currency_code !== "USD"
+    ) {
+      return NextResponse.json(
+        { error: "Esta orden no pertenece al producto autorizado para la demostración Sandbox." },
+        { status: 409 },
+      );
+    }
+
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("id, name, slug, price, stock, published")
+      .eq("id", sandboxProductId)
+      .maybeSingle();
+
+    if (productError) {
+      console.error("No se pudo validar el producto para la captura:", productError.message);
+      return NextResponse.json(
+        { error: "No se pudo verificar el producto de demostración." },
+        { status: 503 },
+      );
+    }
+    if (!isSandboxTestProduct(product, sandboxProductId)) {
+      return NextResponse.json(
+        { error: "El producto de demostración ya no está autorizado." },
+        { status: 409 },
+      );
+    }
+
     if (order.status === "completed") {
+      revalidateCatalog();
       return NextResponse.json({ status: "COMPLETED", orderId: order.id });
     }
     if (order.status === "refunded") {
@@ -211,12 +278,33 @@ export async function POST(
       });
     }
 
+    if (order.status !== "pending" && order.status !== "refund_pending") {
+      return NextResponse.json({ error: "La orden no está disponible para confirmar." }, { status: 409 });
+    }
+
+    if (order.status === "pending") {
+      const exchangeRate = Number(process.env.PAYPAL_BOB_TO_USD_RATE);
+      if (
+        !Number.isFinite(exchangeRate) ||
+        exchangeRate <= 0 ||
+        !isAuthorizedSandboxOrder(order, product, sandboxProductId, exchangeRate)
+      ) {
+        return NextResponse.json(
+          { error: "Los datos guardados de la orden no coinciden con el producto Sandbox autorizado." },
+          { status: 409 },
+        );
+      }
+      if (!isFreshSandboxOrder(order.created_at)) {
+        return NextResponse.json(
+          { error: "La orden de demostración venció. Inicia una nueva compra Sandbox." },
+          { status: 409 },
+        );
+      }
+    }
+
     const accessToken = await getPayPalAccessToken();
     if (order.status === "refund_pending") {
       return refundPendingResponse(supabase, order, accessToken);
-    }
-    if (order.status !== "pending") {
-      return NextResponse.json({ error: "La orden no está disponible para confirmar." }, { status: 409 });
     }
 
     const currentOrder = await paypalRequest<PayPalOrder>(
@@ -270,6 +358,7 @@ export async function POST(
       return refundPendingResponse(supabase, orderWithCapture, accessToken);
     }
 
+    revalidateCatalog();
     return NextResponse.json({
       status: "COMPLETED",
       orderId: order.id,

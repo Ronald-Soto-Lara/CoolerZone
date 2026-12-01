@@ -63,23 +63,25 @@ export class PayPalApiError extends Error {
   }
 }
 
-function getPayPalMode(): "live" | "sandbox" {
-  const mode = process.env.PAYPAL_MODE?.toLowerCase();
-  if (mode === "live" || mode === "sandbox") return mode;
-  throw new PayPalConfigurationError("PAYPAL_MODE debe ser 'sandbox' o 'live'.");
+export function assertSandboxMode() {
+  const mode = process.env.PAYPAL_MODE;
+  if (mode !== "sandbox") {
+    throw new PayPalConfigurationError(
+      "Este proyecto solo admite PayPal Sandbox. Configura PAYPAL_MODE=sandbox.",
+    );
+  }
 }
 
 export function getPayPalBaseUrl() {
-  return getPayPalMode() === "live"
-    ? "https://api-m.paypal.com"
-    : "https://api-m.sandbox.paypal.com";
+  assertSandboxMode();
+  return "https://api-m.sandbox.paypal.com";
 }
 
 export async function getPayPalAccessToken() {
+  assertSandboxMode();
   const clientId = process.env.PAYPAL_CLIENT_ID;
   const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
   const publicClientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
-  const mode = getPayPalMode();
 
   if (!clientId || !clientSecret || !publicClientId) {
     throw new PayPalConfigurationError(
@@ -112,7 +114,7 @@ export async function getPayPalAccessToken() {
 
   if (!result || typeof result !== "object" || !response.ok || !result.access_token) {
     console.error("PayPal OAuth rechazó las credenciales.", {
-      mode,
+      mode: "sandbox",
       status: response.status,
       error: result && typeof result === "object" ? result.error : undefined,
     });

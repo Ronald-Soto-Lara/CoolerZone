@@ -3,7 +3,12 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Search, MessageCircle } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  trackAnalyticsEvent,
+  trackEcommerceEvent,
+  trackProductSelection,
+} from "@/components/analytics";
 import type { Product } from "@/lib/products";
 import { getWhatsAppUrl } from "@/lib/site";
 
@@ -21,6 +26,41 @@ export function Catalog({ products }: { products: Product[] }) {
       return matchesQuery && matchesCategory;
     });
   }, [category, products, query]);
+  const searchResultsRef = useRef(filteredProducts.length);
+
+  useEffect(() => {
+    searchResultsRef.current = filteredProducts.length;
+  }, [filteredProducts.length]);
+
+  useEffect(() => {
+    if (products.length === 0) return;
+    trackEcommerceEvent("view_item_list", {
+      item_list_name: "Catálogo CoolerZone",
+      currency: "BOB",
+      items: products.map((product) => ({
+        item_id: product.id,
+        item_name: product.name,
+        price: product.price,
+        quantity: 1,
+        ...(product.brand ? { item_brand: product.brand } : {}),
+        ...(product.category ? { item_category: product.category } : {}),
+      })),
+    });
+  }, [products]);
+
+  useEffect(() => {
+    const searchLength = query.trim().length;
+    if (searchLength === 0) return;
+
+    const timeoutId = window.setTimeout(() => {
+      trackAnalyticsEvent("search", {
+        search_length: searchLength,
+        search_results: searchResultsRef.current,
+      });
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [query]);
 
   return (
     <section className="catalog-section shell" id="catalogo">
@@ -35,11 +75,21 @@ export function Catalog({ products }: { products: Product[] }) {
         <label className="search-box">
           <Search size={18} />
           <span className="sr-only">Buscar productos</span>
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre o marca" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar por nombre o marca"
+          />
         </label>
         <label className="category-select">
           <span className="sr-only">Filtrar por categoría</span>
-          <select value={category} onChange={(event) => setCategory(event.target.value)}>
+          <select
+            value={category}
+            onChange={(event) => {
+              setCategory(event.target.value);
+              trackAnalyticsEvent("filter_products", { category: event.target.value });
+            }}
+          >
             {categories.map((option) => <option key={option}>{option}</option>)}
           </select>
         </label>
@@ -50,17 +100,44 @@ export function Catalog({ products }: { products: Product[] }) {
             const whatsappUrl = getWhatsAppUrl(product.name);
             return (
               <article className="product-card" key={product.id}>
-                <Link className="product-image" href={`/productos/${product.slug}`}>
+                <Link
+                  className="product-image"
+                  href={`/productos/${product.slug}`}
+                  onClick={() => trackProductSelection(product, "Catálogo CoolerZone")}
+                >
                   {product.image_url ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized /> : <span className="image-placeholder">CoolerZone</span>}
                   {product.stock <= 0 && <span className="stock-badge">Agotado</span>}
                 </Link>
                 <div className="product-card-body">
                   <p className="product-category">{product.category ?? "Accesorios"}</p>
-                  <h3><Link href={`/productos/${product.slug}`}>{product.name}</Link></h3>
+                  <h3>
+                    <Link
+                      href={`/productos/${product.slug}`}
+                      onClick={() => trackProductSelection(product, "Catálogo CoolerZone")}
+                    >
+                      {product.name}
+                    </Link>
+                  </h3>
                   <p className="product-price">{formatPrice(product.price)}</p>
                   <div className="product-actions">
                     <Link className="text-link" href={`/productos/${product.slug}`}>Ver detalle</Link>
-                    {whatsappUrl && <a className="icon-action" href={whatsappUrl} target="_blank" rel="noreferrer" aria-label={`Consultar ${product.name} por WhatsApp`}><MessageCircle size={18} /></a>}
+                    {whatsappUrl && (
+                      <a
+                        className="icon-action"
+                        href={whatsappUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Consultar ${product.name} por WhatsApp`}
+                        onClick={() =>
+                          trackAnalyticsEvent("contact_click", {
+                            contact_method: "whatsapp",
+                            item_id: product.id,
+                          })
+                        }
+                      >
+                        <MessageCircle size={18} />
+                      </a>
+                    )}
                   </div>
                 </div>
               </article>

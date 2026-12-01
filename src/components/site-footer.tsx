@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ExternalLink } from "lucide-react";
+import { TrackedAnchor } from "@/components/analytics";
 import { siteConfig } from "@/lib/site";
 
 export function SiteFooter() {
@@ -16,8 +17,8 @@ export function SiteFooter() {
         <div>
           <p className="footer-label">Encuéntranos</p>
           <div className="footer-socials">
-            {siteConfig.instagramUrl && <a href={siteConfig.instagramUrl} target="_blank" rel="noreferrer"><ExternalLink size={18} /> Instagram</a>}
-            {siteConfig.facebookUrl && <a href={siteConfig.facebookUrl} target="_blank" rel="noreferrer"><ExternalLink size={18} /> Facebook</a>}
+            {siteConfig.instagramUrl && <TrackedAnchor href={siteConfig.instagramUrl} target="_blank" rel="noreferrer" analyticsEvent="social_click" analyticsParameters={{ network: "instagram" }}><ExternalLink size={18} /> Instagram</TrackedAnchor>}
+            {siteConfig.facebookUrl && <TrackedAnchor href={siteConfig.facebookUrl} target="_blank" rel="noreferrer" analyticsEvent="social_click" analyticsParameters={{ network: "facebook" }}><ExternalLink size={18} /> Facebook</TrackedAnchor>}
           </div>
         </div>
         <div>

@@ -6,7 +6,7 @@ import { notFound } from "next/navigation";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { ShareButton } from "@/components/share-button";
-import { PayPalButton } from "@/components/paypal-button";
+import { ProductViewAnalytics, TrackedAnchor } from "@/components/analytics";
 import { getPublishedProduct } from "@/lib/products";
 import { getWhatsAppUrl, siteConfig } from "@/lib/site";
 
@@ -23,7 +23,12 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
   const product = await getPublishedProduct(slug);
   if (!product) return { title: "Producto no encontrado | CoolerZone" };
 
-  const description = product.description ?? `${product.name} disponible en CoolerZone Bolivia.`;
+  const description = (
+    product.description ?? `${product.name} disponible en CoolerZone Bolivia.`
+  ).replace(/\s+/g, " ").trim().slice(0, 160);
+  const imageUrl = product.image_url
+    ? new URL(product.image_url, siteConfig.url).toString()
+    : undefined;
   return {
     title: `${product.name} | CoolerZone Bolivia`,
     description,
@@ -36,7 +41,13 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
       siteName: siteConfig.name,
       locale: "es_LA",
       type: "website",
-      ...(product.image_url ? { images: [{ url: product.image_url, alt: product.name }] } : {}),
+      ...(imageUrl ? { images: [{ url: imageUrl, alt: product.name }] } : {}),
+    },
+    twitter: {
+      card: imageUrl ? "summary_large_image" : "summary",
+      title: `${product.name} | CoolerZone Bolivia`,
+      description,
+      ...(imageUrl ? { images: [imageUrl] } : {}),
     },
   };
 }
@@ -54,7 +65,9 @@ export default async function ProductPage({ params }: ProductPageProps) {
     "@type": "Product",
     name: product.name,
     description,
-    ...(product.image_url ? { image: [product.image_url] } : {}),
+    ...(product.image_url
+      ? { image: [new URL(product.image_url, siteConfig.url).toString()] }
+      : {}),
     brand: product.brand ? { "@type": "Brand", name: product.brand } : undefined,
     offers: {
       "@type": "Offer",
@@ -64,11 +77,31 @@ export default async function ProductPage({ params }: ProductPageProps) {
       availability: product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
     },
   };
+  const breadcrumbStructuredData = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: [
+      { "@type": "ListItem", position: 1, name: "Inicio", item: siteConfig.url },
+      {
+        "@type": "ListItem",
+        position: 2,
+        name: "Catálogo",
+        item: `${siteConfig.url}/#catalogo`,
+      },
+      {
+        "@type": "ListItem",
+        position: 3,
+        name: product.name,
+        item: productUrl,
+      },
+    ],
+  };
 
   return (
     <div className="site-shell">
       <SiteHeader />
       <main className="product-page shell">
+        <ProductViewAnalytics product={product} />
         <Link className="back-link" href="/#catalogo"><ArrowLeft size={17} /> Volver al catálogo</Link>
         <div className="product-detail">
           <div className="detail-image">
@@ -82,13 +115,23 @@ export default async function ProductPage({ params }: ProductPageProps) {
             <p className="detail-description">{description}</p>
             <p className={product.stock > 0 ? "stock-available" : "stock-unavailable"}>{product.stock > 0 ? "Disponible para consulta" : "Sin stock por el momento"}</p>
             <div className="detail-actions">
-              {whatsappUrl && <a className="button button-primary" href={whatsappUrl} target="_blank" rel="noreferrer"><MessageCircle size={18} /> Consultar por WhatsApp</a>}
+              {whatsappUrl && <TrackedAnchor className="button button-primary" href={whatsappUrl} target="_blank" rel="noreferrer" analyticsEvent="contact_click" analyticsParameters={{ contact_method: "whatsapp", item_id: product.id }}><MessageCircle size={18} /> Consultar por WhatsApp</TrackedAnchor>}
               <ShareButton title={product.name} />
             </div>
-            {product.stock > 0 && <PayPalButton product={product} />}
+            <p className="sandbox-only-note">
+              PayPal Sandbox está disponible únicamente para el producto de demostración.
+            </p>
           </article>
         </div>
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify([structuredData, breadcrumbStructuredData]).replace(
+              /</g,
+              "\\u003c",
+            ),
+          }}
+        />
       </main>
       <SiteFooter />
     </div>

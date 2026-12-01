@@ -1,6 +1,8 @@
 export const siteConfig = {
   name: "CoolerZone Bolivia",
-  url: "https://cooler-zone.vercel.app",
+  url:
+    process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ||
+    "https://cooler-zone.vercel.app",
   description: "Coolers para celulares y accesorios gaming en Bolivia.",
   whatsappNumber: process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? "",
   facebookUrl: process.env.NEXT_PUBLIC_FACEBOOK_URL ?? process.env.enlacefacebook ?? "",
