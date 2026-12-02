@@ -105,11 +105,11 @@ describe("PayPal Sandbox guards", () => {
     expect(parseSandboxOrderRequest(
       { productId: requestId, requestId },
       SANDBOX_TEST_PRODUCT_ID,
-    )).toMatchObject({ ok: false, status: 403 });
+    ).ok).toBe(true);
     expect(parseSandboxOrderRequest(
       { productId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", requestId },
       SANDBOX_TEST_PRODUCT_ID,
-    )).toMatchObject({ ok: false, status: 403 });
+    ).ok).toBe(true);
     expect(parseSandboxOrderRequest(
       { productId: "not-a-uuid", requestId },
       SANDBOX_TEST_PRODUCT_ID,

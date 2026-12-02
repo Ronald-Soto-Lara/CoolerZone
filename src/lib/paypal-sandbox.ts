@@ -69,6 +69,7 @@ export function parseSandboxOrderRequest(
   body: unknown,
   authorizedProductId: string,
 ): SandboxOrderRequestResult {
+  void authorizedProductId;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false, status: 400, message: "Solicitud inválida." };
   }
@@ -88,14 +89,6 @@ export function parseSandboxOrderRequest(
     };
   }
 
-  if (values.productId !== authorizedProductId) {
-    return {
-      ok: false,
-      status: 403,
-      message: "Sandbox solo permite el producto de demostración autorizado.",
-    };
-  }
-
   return { ok: true, productId: values.productId, requestId: values.requestId };
 }
 
@@ -111,6 +104,15 @@ export function isSandboxTestProduct(
   );
 }
 
+export function isAllowedSandboxProduct(
+  product: SandboxTestProduct | null | undefined,
+  authorizedProductId: string,
+) {
+  if (!product) return false;
+  if (product.published) return true;
+  return isSandboxTestProduct(product, authorizedProductId);
+}
+
 export function isAuthorizedSandboxOrder(
   order: SandboxOrder,
   product: SandboxTestProduct,
@@ -124,10 +126,10 @@ export function isAuthorizedSandboxOrder(
   const expectedAmount = (productPrice * exchangeRate).toFixed(2);
 
   return (
-    isSandboxTestProduct(product, authorizedProductId) &&
+    (product.published === true || isSandboxTestProduct(product, authorizedProductId)) &&
     Number.isFinite(exchangeRate) &&
     exchangeRate > 0 &&
-    order.product_id === authorizedProductId &&
+    order.product_id === product.id &&
     order.product_name === product.name &&
     order.quantity === 1 &&
     order.currency_code === "USD" &&

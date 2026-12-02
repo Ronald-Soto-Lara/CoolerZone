@@ -14,14 +14,14 @@ import {
 } from "@/lib/paypal-server";
 import {
   getSandboxTestProductId,
+  isAllowedSandboxProduct,
   isFreshSandboxOrder,
-  isSandboxTestProduct,
   parseSandboxOrderRequest,
 } from "@/lib/paypal-sandbox";
 
 export const runtime = "nodejs";
 
-type OrderRecord = {
+type SandboxOrderRecord = {
   request_id: string;
   paypal_order_id: string;
   product_id: string;
@@ -29,55 +29,37 @@ type OrderRecord = {
   created_at: string;
 };
 
-function orderErrorResponse(error: unknown) {
+function errorResponse(error: unknown) {
   if (error instanceof SupabaseAdminConfigurationError) {
-    console.error("PayPal: configuración de Supabase incompleta.", error.message);
-    return NextResponse.json(
-      { error: "Los pagos están temporalmente no disponibles. Contacta a la tienda." },
-      { status: 503 },
-    );
+    console.error("PayPal Sandbox: configuración de Supabase incompleta.");
+    return NextResponse.json({ error: "Los pagos simulados están temporalmente no disponibles." }, { status: 503 });
   }
   if (error instanceof PayPalConfigurationError) {
-    console.error("PayPal: configuración incompleta.", error.message);
-    return NextResponse.json(
-      { error: "Los pagos están temporalmente no disponibles por una configuración pendiente." },
-      { status: 503 },
-    );
+    console.error("PayPal Sandbox: configuración incompleta.", error.message);
+    return NextResponse.json({ error: "Los pagos simulados están temporalmente no disponibles." }, { status: 503 });
   }
   if (error instanceof PayPalAuthenticationError) {
-    return NextResponse.json({ error: error.message }, { status: 502 });
+    return NextResponse.json({ error: "Las credenciales Sandbox no pudieron autenticarse." }, { status: 502 });
   }
   if (error instanceof PayPalApiError) {
-    console.error("PayPal API no pudo crear la orden.", {
+    console.error("PayPal Sandbox API falló al crear la orden.", {
       status: error.status,
       name: error.paypalName,
       debugId: error.debugId,
     });
-    return NextResponse.json(
-      { error: "No se pudo crear la orden de PayPal. Inténtalo nuevamente." },
-      { status: 502 },
-    );
+    return NextResponse.json({ error: "No se pudo crear la simulación de pago." }, { status: 502 });
   }
-
-  console.error("PayPal create order:", error);
-  return NextResponse.json(
-    { error: "No se pudo iniciar el pago. Comprueba la configuración e inténtalo nuevamente." },
-    { status: 500 },
-  );
+  console.error("PayPal Sandbox create order:", error);
+  return NextResponse.json({ error: "No se pudo iniciar la simulación de pago." }, { status: 500 });
 }
 
 export async function POST(request: Request) {
+  let authorizedHiddenProductId: string;
   try {
     assertSandboxMode();
+    authorizedHiddenProductId = getSandboxTestProductId();
   } catch (error) {
-    return orderErrorResponse(error);
-  }
-
-  let sandboxProductId: string;
-  try {
-    sandboxProductId = getSandboxTestProductId();
-  } catch (error) {
-    return orderErrorResponse(error);
+    return errorResponse(error);
   }
 
   let body: unknown;
@@ -87,136 +69,116 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "La solicitud no contiene JSON válido." }, { status: 400 });
   }
 
-  const parsedRequest = parseSandboxOrderRequest(body, sandboxProductId);
-  if (!parsedRequest.ok) {
-    return NextResponse.json({ error: parsedRequest.message }, { status: parsedRequest.status });
+  const parsed = parseSandboxOrderRequest(body, authorizedHiddenProductId);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.message }, { status: parsed.status });
   }
-  const { productId, requestId } = parsedRequest;
 
   try {
     const supabase = createSupabaseAdmin();
     const { data: product, error: productError } = await supabase
       .from("products")
       .select("id, name, slug, price, stock, published")
-      .eq("id", sandboxProductId)
+      .eq("id", parsed.productId)
       .maybeSingle();
 
     if (productError) {
-      console.error("No se pudo validar el producto Sandbox:", productError.message);
-      return NextResponse.json(
-        { error: "No se pudo verificar el producto de demostración." },
-        { status: 503 },
-      );
+      console.error("No se pudo consultar el producto Sandbox:", productError.message);
+      return NextResponse.json({ error: "No se pudo verificar el producto." }, { status: 503 });
     }
-    if (!isSandboxTestProduct(product, sandboxProductId)) {
-      return NextResponse.json(
-        { error: "El producto de demostración no está configurado en Supabase." },
-        { status: 503 },
-      );
+    if (!product || !isAllowedSandboxProduct(product, authorizedHiddenProductId)) {
+      return NextResponse.json({ error: "El producto no está autorizado para PayPal Sandbox." }, { status: 403 });
     }
-
-    const { data: existingOrder, error: existingOrderError } = await supabase
-      .from("orders")
-      .select("request_id, paypal_order_id, product_id, status, created_at")
-      .eq("request_id", requestId)
-      .maybeSingle<OrderRecord>();
-
-    if (existingOrderError) {
-      console.error("No se pudo consultar la orden existente:", existingOrderError.message);
-      return NextResponse.json(
-        { error: "No se encontró la tabla privada de pedidos. Aplica la migración de Supabase antes de cobrar." },
-        { status: 503 },
-      );
+    if (!product.published && product.id !== authorizedHiddenProductId) {
+      return NextResponse.json({ error: "El producto no está publicado." }, { status: 403 });
     }
-    if (existingOrder) {
-      if (existingOrder.product_id !== productId || existingOrder.status !== "pending") {
-        return NextResponse.json(
-          { error: "Esta referencia ya fue utilizada. Actualiza la página para iniciar otra compra." },
-          { status: 409 },
-        );
-      }
-      if (!isFreshSandboxOrder(existingOrder.created_at)) {
-        return NextResponse.json(
-          { error: "La orden de demostración venció. Actualiza la página para iniciar otra compra." },
-          { status: 409 },
-        );
-      }
-      return NextResponse.json({ orderId: existingOrder.paypal_order_id });
-    }
-
     if (product.stock <= 0) {
-      return NextResponse.json({ error: "Producto sin stock." }, { status: 409 });
+      return NextResponse.json({ error: "El producto no está disponible." }, { status: 409 });
+    }
+
+    const { data: existing, error: existingError } = await supabase
+      .from("paypal_sandbox_orders")
+      .select("request_id, paypal_order_id, product_id, status, created_at")
+      .eq("request_id", parsed.requestId)
+      .maybeSingle<SandboxOrderRecord>();
+
+    if (existingError) {
+      console.error("No existe el registro Sandbox:", existingError.message);
+      return NextResponse.json(
+        { error: "Falta aplicar la migración local de registros Sandbox." },
+        { status: 503 },
+      );
+    }
+    if (existing) {
+      if (existing.product_id !== parsed.productId || existing.status !== "pending") {
+        return NextResponse.json({ error: "Esta referencia ya fue utilizada." }, { status: 409 });
+      }
+      if (!isFreshSandboxOrder(existing.created_at)) {
+        return NextResponse.json({ error: "La simulación venció. Actualiza la página." }, { status: 409 });
+      }
+      return NextResponse.json({ orderId: existing.paypal_order_id });
     }
 
     const exchangeRate = Number(process.env.PAYPAL_BOB_TO_USD_RATE);
     if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-      throw new PayPalConfigurationError("Configura una tasa de cambio PAYPAL_BOB_TO_USD_RATE válida.");
+      throw new PayPalConfigurationError("La tasa de cambio Sandbox no es válida.");
     }
 
     const amountUsd = (Number(product.price) * exchangeRate).toFixed(2);
     if (!Number.isFinite(Number(amountUsd)) || Number(amountUsd) < 0.01) {
-      return NextResponse.json({ error: "El monto de pago calculado no es válido." }, { status: 400 });
+      return NextResponse.json({ error: "El monto calculado no es válido." }, { status: 400 });
     }
 
     const accessToken = await getPayPalAccessToken();
     const paypalOrder = await paypalRequest<PayPalOrder>("/v2/checkout/orders", accessToken, {
       method: "POST",
-      headers: { "PayPal-Request-Id": requestId },
+      headers: { "PayPal-Request-Id": parsed.requestId },
       body: JSON.stringify({
         intent: "CAPTURE",
         purchase_units: [{
           reference_id: product.id,
-          description: product.name,
+          description: `Sandbox: ${product.name}`,
           custom_id: product.id,
           amount: { currency_code: "USD", value: amountUsd },
         }],
       }),
     });
+    if (!paypalOrder.id) throw new Error("PayPal no devolvió un identificador.");
 
-    if (!paypalOrder.id) {
-      throw new Error("PayPal no devolvió un identificador de orden.");
-    }
-
-    const { error: insertError } = await supabase.from("orders").insert({
-      request_id: requestId,
-      paypal_order_id: paypalOrder.id,
-      product_id: product.id,
-      product_name: product.name,
-      quantity: 1,
-      unit_price_bob: product.price,
-      exchange_rate: exchangeRate,
-      amount_usd: amountUsd,
-      currency_code: "USD",
-      status: "pending",
-    });
+    const { error: insertError } = await supabase
+      .from("paypal_sandbox_orders")
+      .insert({
+        request_id: parsed.requestId,
+        paypal_order_id: paypalOrder.id,
+        product_id: product.id,
+        product_name: product.name,
+        quantity: 1,
+        unit_price_bob: product.price,
+        exchange_rate: exchangeRate,
+        amount_usd: amountUsd,
+        currency_code: "USD",
+        status: "pending",
+      });
 
     if (insertError) {
       if (insertError.code === "23505") {
-        const { data: concurrentOrder, error: lookupError } = await supabase
-          .from("orders")
+        const { data: concurrent, error: lookupError } = await supabase
+          .from("paypal_sandbox_orders")
           .select("paypal_order_id, product_id, status")
-          .eq("request_id", requestId)
+          .eq("request_id", parsed.requestId)
           .maybeSingle();
-
-        if (
-          !lookupError &&
-          concurrentOrder?.paypal_order_id === paypalOrder.id &&
-          concurrentOrder.product_id === productId &&
-          concurrentOrder.status === "pending"
-        ) {
-          return NextResponse.json({ orderId: concurrentOrder.paypal_order_id });
+        if (!lookupError && concurrent?.paypal_order_id === paypalOrder.id) {
+          return NextResponse.json({ orderId: concurrent.paypal_order_id });
         }
       }
-
-      console.error("No se pudo guardar la orden pendiente:", insertError.message);
+      console.error("No se pudo guardar la simulación:", insertError.message);
       return NextResponse.json(
-        { error: "PayPal creó la orden, pero no se pudo registrar en la tienda. No se ha cobrado; vuelve a intentarlo." },
+        { error: "PayPal creó la simulación, pero no pudo registrarse en la tienda." },
         { status: 503 },
       );
     }
-
     return NextResponse.json({ orderId: paypalOrder.id });
   } catch (error) {
-    return orderErrorResponse(error);
+    return errorResponse(error);
   }
 }

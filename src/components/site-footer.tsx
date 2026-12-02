@@ -12,7 +12,7 @@ export function SiteFooter() {
             <span className="brand-mark">CZ</span>
             <span>CoolerZone</span>
           </Link>
-          <p>Potencia tu partida. Enfría tu móvil.</p>
+          <p>Enfriamiento y accesorios para una experiencia mobile gaming más cómoda.</p>
         </div>
         <div>
           <p className="footer-label">Encuéntranos</p>

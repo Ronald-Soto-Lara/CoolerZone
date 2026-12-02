@@ -9,6 +9,7 @@ import { ShareButton } from "@/components/share-button";
 import { ProductViewAnalytics, TrackedAnchor } from "@/components/analytics";
 import { getPublishedProduct } from "@/lib/products";
 import { getWhatsAppUrl, siteConfig } from "@/lib/site";
+import { PayPalButton } from "@/components/paypal-button";
 
 type ProductPageProps = { params: Promise<{ slug: string }> };
 
@@ -102,6 +103,13 @@ export default async function ProductPage({ params }: ProductPageProps) {
       <SiteHeader />
       <main className="product-page shell">
         <ProductViewAnalytics product={product} />
+        <nav className="breadcrumb" aria-label="Ruta de navegación">
+          <Link href="/">Inicio</Link>
+          <span>/</span>
+          <Link href="/#catalogo">Catálogo</Link>
+          <span>/</span>
+          <span aria-current="page">{product.name}</span>
+        </nav>
         <Link className="back-link" href="/#catalogo"><ArrowLeft size={17} /> Volver al catálogo</Link>
         <div className="product-detail">
           <div className="detail-image">
@@ -114,13 +122,19 @@ export default async function ProductPage({ params }: ProductPageProps) {
             <p className="detail-price">Bs {product.price.toFixed(2)}</p>
             <p className="detail-description">{description}</p>
             <p className={product.stock > 0 ? "stock-available" : "stock-unavailable"}>{product.stock > 0 ? "Disponible para consulta" : "Sin stock por el momento"}</p>
+            <section className="sandbox-checkout" aria-label="Demostración de compra PayPal Sandbox">
+              <p className="sandbox-checkout-note">
+                Demostración universitaria: el pago es simulado con PayPal Sandbox y no usa dinero real.
+                Esta compra no modifica el stock ni los datos del producto.
+              </p>
+              {product.stock > 0
+                ? <PayPalButton product={product} />
+                : <p className="config-note">El producto no está disponible para una compra Sandbox.</p>}
+            </section>
             <div className="detail-actions">
               {whatsappUrl && <TrackedAnchor className="button button-primary" href={whatsappUrl} target="_blank" rel="noreferrer" analyticsEvent="contact_click" analyticsParameters={{ contact_method: "whatsapp", item_id: product.id }}><MessageCircle size={18} /> Consultar por WhatsApp</TrackedAnchor>}
               <ShareButton title={product.name} />
             </div>
-            <p className="sandbox-only-note">
-              PayPal Sandbox está disponible únicamente para el producto de demostración.
-            </p>
           </article>
         </div>
         <script

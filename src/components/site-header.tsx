@@ -13,6 +13,7 @@ export function SiteHeader() {
         </Link>
         <nav className="main-nav" aria-label="Navegación principal">
           <TrackedAnchor href="/#catalogo" analyticsEvent="navigation_click" analyticsParameters={{ destination: "catalog" }}>Catálogo</TrackedAnchor>
+          <TrackedAnchor href="/#ventajas" analyticsEvent="navigation_click" analyticsParameters={{ destination: "benefits" }}>Ventajas</TrackedAnchor>
           <TrackedAnchor href="/#contacto" analyticsEvent="navigation_click" analyticsParameters={{ destination: "contact" }}>Contacto</TrackedAnchor>
         </nav>
         <div className="social-links" aria-label="Redes sociales">

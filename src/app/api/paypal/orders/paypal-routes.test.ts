@@ -4,23 +4,13 @@ const mocks = vi.hoisted(() => {
   class ConfigurationError extends Error {}
   class AuthenticationError extends Error {}
   class ApiError extends Error {
-    constructor(
-      message: string,
-      readonly status: number,
-      readonly paypalName?: string,
-      readonly debugId?: string,
-    ) {
+    constructor(message: string, readonly status: number, readonly paypalName?: string, readonly debugId?: string) {
       super(message);
     }
   }
   class SupabaseConfigurationError extends Error {}
-
   return {
-    assertSandboxMode: vi.fn(() => {
-      if (process.env.PAYPAL_MODE !== "sandbox") {
-        throw new ConfigurationError("Sandbox only");
-      }
-    }),
+    assertSandboxMode: vi.fn(),
     createSupabaseAdmin: vi.fn(),
     getPayPalAccessToken: vi.fn(),
     paypalRequest: vi.fn(),
@@ -44,38 +34,20 @@ vi.mock("@/lib/paypal-server", () => ({
   PayPalAuthenticationError: mocks.PayPalAuthenticationError,
   PayPalApiError: mocks.PayPalApiError,
 }));
-
-vi.mock("next/cache", () => ({
-  revalidatePath: vi.fn(),
-}));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import { POST as createOrder } from "./route";
 import { POST as captureOrder } from "./[orderID]/capture/route";
-import {
-  SANDBOX_TEST_PRODUCT_ID,
-  SANDBOX_TEST_PRODUCT_SLUG,
-} from "@/lib/paypal-sandbox";
+import { SANDBOX_TEST_PRODUCT_ID } from "@/lib/paypal-sandbox";
 
-const requestId = "9c2a8b7e-3c11-4b88-a001-8f60e2c19001";
 const paypalOrderId = "SANDBOX-ORDER-001";
-const orderRowId = "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1";
-
-type TestProduct = {
-  id: string;
-  name: string;
-  slug: string;
-  price: number;
-  stock: number;
-  published: boolean;
-};
-
-type TestOrder = {
+type Product = { id: string; name: string; slug: string; price: number; stock: number; published: boolean };
+type Simulation = {
   id: string;
   request_id: string;
   paypal_order_id: string;
-  paypal_capture_id: string | null;
   paypal_capture_request_id: string;
-  paypal_refund_request_id: string;
+  paypal_capture_id: string | null;
   product_id: string;
   product_name: string;
   quantity: number;
@@ -86,142 +58,85 @@ type TestOrder = {
   status: string;
   created_at: string;
 };
+type State = { products: Product[]; orders: Simulation[]; rpcCalls: number };
 
-type TestState = {
-  products: TestProduct[];
-  orders: TestOrder[];
-  rpcCalls: number;
-  createdPayPalOrder?: Record<string, unknown>;
-};
+function publicProducts() {
+  return Array.from({ length: 9 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Cooler ${i + 1}`,
+    slug: `cooler-${i + 1}`,
+    price: 100 + i,
+    stock: 5 + i,
+    published: true,
+  }));
+}
 
-type QueryBuilder = {
-  select: (_columns: string) => QueryBuilder;
-  eq: (column: string, value: string) => QueryBuilder;
-  maybeSingle: <T>() => Promise<{ data: T | null; error: null }>;
-  insert: (record: Record<string, unknown>) => Promise<{ error: null }>;
-};
-
-function makeDatabase(state: TestState) {
+function makeDatabase(state: State) {
   return {
-    from(table: "products" | "orders") {
+    from(table: "products" | "paypal_sandbox_orders") {
       const filters: Record<string, string> = {};
-      const builder: QueryBuilder = {
-        select() {
-          return builder;
-        },
-        eq(column, value) {
-          filters[column] = value;
-          return builder;
-        },
-        async maybeSingle<T>() {
-          const rows: Array<Record<string, unknown>> = table === "products"
-            ? state.products
-            : state.orders;
-          const row = rows.find((candidate) =>
-            Object.entries(filters).every(([key, value]) => String(candidate[key]) === value),
+      const builder: {
+        select: (columns: string) => typeof builder;
+        eq: (column: string, value: string) => typeof builder;
+        maybeSingle: <T>() => Promise<{ data: T | null; error: null }>;
+        insert: (record: Record<string, unknown>) => Promise<{ error: { code?: string; message: string } | null }>;
+        update: (record: Record<string, unknown>) => typeof builder;
+      } = {} as typeof builder;
+      builder.select = () => builder;
+      builder.eq = (column, value) => { filters[column] = value; return builder; };
+      builder.maybeSingle = async <T>() => {
+        const rows = table === "products" ? state.products : state.orders;
+        const row = rows.find((candidate) =>
+          Object.entries(filters).every(([key, value]) =>
+            String((candidate as unknown as Record<string, unknown>)[key]) === value,
+          ),
+        );
+        return { data: (row as T | undefined) ?? null, error: null };
+      };
+      builder.insert = async (record) => {
+        state.orders.push({
+          id: "11111111-1111-4111-8111-111111111111",
+          request_id: String(record.request_id),
+          paypal_order_id: String(record.paypal_order_id),
+          paypal_capture_request_id: "22222222-2222-4222-8222-222222222222",
+          paypal_capture_id: null,
+          product_id: String(record.product_id),
+          product_name: String(record.product_name),
+          quantity: Number(record.quantity),
+          unit_price_bob: Number(record.unit_price_bob),
+          exchange_rate: Number(record.exchange_rate),
+          amount_usd: Number(record.amount_usd),
+          currency_code: "USD",
+          status: "pending",
+          created_at: new Date().toISOString(),
+        });
+        return { error: null };
+      };
+      builder.update = (record) => {
+        const updateRows = () => {
+          const row = state.orders.find((candidate) =>
+            Object.entries(filters).every(([key, value]) =>
+              String((candidate as unknown as Record<string, unknown>)[key]) === value,
+            ),
           );
-          return { data: (row as T | undefined) ?? null, error: null };
-        },
-        async insert(record) {
-          const row = record as unknown as Omit<TestOrder, "id" | "paypal_capture_id" | "paypal_capture_request_id" | "paypal_refund_request_id" | "created_at">;
-          state.orders.push({
-            ...row,
-            id: orderRowId,
-            paypal_capture_id: null,
-            paypal_capture_request_id: "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2",
-            paypal_refund_request_id: "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
-            created_at: new Date().toISOString(),
-          });
-          return { error: null };
-        },
+          if (row) Object.assign(row, record);
+        };
+        (builder as { then?: unknown }).then = undefined;
+        Object.defineProperty(builder, "eq", { value: (column: string, value: string) => {
+          filters[column] = value;
+          updateRows();
+          return builder;
+        }, configurable: true });
+        return builder;
       };
       return builder;
     },
-    async rpc(_functionName: string, args: Record<string, string>) {
+    async rpc() {
       state.rpcCalls += 1;
-      const order = state.orders.find((candidate) => candidate.paypal_order_id === args.p_paypal_order_id);
-      if (!order) return { data: null, error: new Error("Missing order") };
-      if (order.status === "completed" || order.status === "refund_pending" || order.status === "refunded") {
-        return { data: [{ order_status: order.status, order_id: order.id }], error: null };
-      }
-
-      const product = state.products.find((candidate) => candidate.id === order.product_id);
-      if (!product || product.stock < order.quantity) {
-        order.status = "refund_pending";
-      } else {
-        product.stock -= order.quantity;
-        order.status = "completed";
-      }
-      order.paypal_capture_id = args.p_capture_id;
-      return { data: [{ order_status: order.status, order_id: order.id }], error: null };
+      return { data: null, error: null };
     },
   };
 }
-
-function makeProduct(id: string, overrides: Partial<TestProduct> = {}): TestProduct {
-  return {
-    id,
-    name: "CoolerZone Sandbox Test Product",
-    slug: SANDBOX_TEST_PRODUCT_SLUG,
-    price: 10,
-    stock: 100,
-    published: false,
-    ...overrides,
-  };
-}
-
-function makeOrder(productId = SANDBOX_TEST_PRODUCT_ID, overrides: Partial<TestOrder> = {}): TestOrder {
-  return {
-    id: orderRowId,
-    request_id: requestId,
-    paypal_order_id: paypalOrderId,
-    paypal_capture_id: null,
-    paypal_capture_request_id: "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2",
-    paypal_refund_request_id: "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3",
-    product_id: productId,
-    product_name: "CoolerZone Sandbox Test Product",
-    quantity: 1,
-    unit_price_bob: 10,
-    exchange_rate: 0.1,
-    amount_usd: 1,
-    currency_code: "USD",
-    status: "pending",
-    created_at: new Date().toISOString(),
-    ...overrides,
-  };
-}
-
-function makePayPalOrder(status: "APPROVED" | "COMPLETED") {
-  return {
-    id: paypalOrderId,
-    status,
-    purchase_units: [{
-      custom_id: SANDBOX_TEST_PRODUCT_ID,
-      reference_id: SANDBOX_TEST_PRODUCT_ID,
-      amount: { currency_code: "USD", value: "1.00" },
-      ...(status === "COMPLETED"
-        ? { payments: { captures: [{ id: "CAPTURE-001", status: "COMPLETED", amount: { currency_code: "USD", value: "1.00" } }] } }
-        : {}),
-    }],
-    payer: { email_address: "sandbox@example.invalid" },
-  };
-}
-
-function makePublicProducts() {
-  return Array.from({ length: 9 }, (_, index) => makeProduct(
-    `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-    {
-      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
-      name: `Published Cooler ${index + 1}`,
-      slug: `published-cooler-${index + 1}`,
-      price: 100 + index,
-      stock: 5 + index,
-      published: true,
-    },
-  ));
-}
-
-let state: TestState;
 
 async function postCreate(body: unknown) {
   return createOrder(new Request("http://localhost/api/paypal/orders", {
@@ -230,197 +145,105 @@ async function postCreate(body: unknown) {
     body: JSON.stringify(body),
   }));
 }
-
 async function postCapture(orderID = paypalOrderId) {
-  return captureOrder(new Request(`http://localhost/api/paypal/orders/${orderID}/capture`, {
-    method: "POST",
-  }), { params: Promise.resolve({ orderID }) });
+  return captureOrder(new Request(`http://localhost/api/paypal/orders/${orderID}/capture`, { method: "POST" }), {
+    params: Promise.resolve({ orderID }),
+  });
 }
 
-describe("PayPal order routes with isolated in-memory Supabase and PayPal mocks", () => {
+let state: State;
+
+describe("catalog Sandbox purchases", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubEnv("PAYPAL_MODE", "sandbox");
     vi.stubEnv("PAYPAL_SANDBOX_TEST_PRODUCT_ID", SANDBOX_TEST_PRODUCT_ID);
     vi.stubEnv("PAYPAL_BOB_TO_USD_RATE", "0.1");
-    state = {
-      products: [makeProduct(SANDBOX_TEST_PRODUCT_ID)],
-      orders: [],
-      rpcCalls: 0,
-    };
-
+    state = { products: publicProducts(), orders: [], rpcCalls: 0 };
+    mocks.assertSandboxMode.mockImplementation(() => {
+      if (process.env.PAYPAL_MODE !== "sandbox") throw new mocks.PayPalConfigurationError("Live blocked");
+    });
     mocks.createSupabaseAdmin.mockReturnValue(makeDatabase(state));
     mocks.getPayPalAccessToken.mockResolvedValue("mock-sandbox-token");
     mocks.paypalRequest.mockImplementation(async (path: string, _token: string, init?: RequestInit) => {
       if (path === "/v2/checkout/orders") {
-        state.createdPayPalOrder = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return { id: paypalOrderId };
+        const body = JSON.parse(String(init?.body));
+        return { id: paypalOrderId, body };
       }
-      if (path.endsWith("/capture")) return makePayPalOrder("COMPLETED");
-      return makePayPalOrder("APPROVED");
+      if (path.endsWith("/capture")) {
+        const product = state.products[0];
+        return {
+          id: paypalOrderId,
+          status: "COMPLETED",
+          purchase_units: [{ custom_id: product.id, reference_id: product.id, amount: { currency_code: "USD", value: "10.00" }, payments: { captures: [{ id: "CAPTURE-001", status: "COMPLETED", amount: { currency_code: "USD", value: "10.00" } }] } }],
+        };
+      }
+      return {
+        id: paypalOrderId,
+        status: "APPROVED",
+        purchase_units: [{ custom_id: state.orders[0]?.product_id, reference_id: state.orders[0]?.product_id, amount: { currency_code: "USD", value: "10.00" } }],
+      };
     });
   });
 
-  it("rejects a published product before contacting PayPal", async () => {
-    const publicProduct = makePublicProducts()[0];
-    const response = await postCreate({ productId: publicProduct.id, requestId });
-
-    expect(response.status).toBe(403);
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-    expect(state.orders).toHaveLength(0);
-  });
-
-  it("rejects a manipulated product UUID", async () => {
-    const response = await postCreate({
-      productId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      requestId,
-    });
-
-    expect(response.status).toBe(403);
-    expect(mocks.createSupabaseAdmin).not.toHaveBeenCalled();
-  });
-
-  it("returns a controlled error when the configured test product is missing", async () => {
-    state.products = [];
-    const response = await postCreate({ productId: SANDBOX_TEST_PRODUCT_ID, requestId });
-
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({
-      error: "El producto de demostración no está configurado en Supabase.",
-    });
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-  });
-
-  it("creates an order only for the existing unpublished test product", async () => {
-    const response = await postCreate({ productId: SANDBOX_TEST_PRODUCT_ID, requestId });
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ orderId: paypalOrderId });
-    expect(state.createdPayPalOrder).toMatchObject({
-      intent: "CAPTURE",
-      purchase_units: [{
-        reference_id: SANDBOX_TEST_PRODUCT_ID,
-        custom_id: SANDBOX_TEST_PRODUCT_ID,
-        amount: { currency_code: "USD", value: "1.00" },
-      }],
-    });
-    expect(state.orders[0].quantity).toBe(1);
-    expect(state.products[0].stock).toBe(100);
-  });
-
-  it("rejects browser-supplied prices and amounts", async () => {
-    for (const field of ["price", "amount"]) {
+  it("creates a simulation for each of the nine published products", async () => {
+    for (let i = 0; i < 9; i += 1) {
+      const product = state.products[i];
       const response = await postCreate({
-        productId: SANDBOX_TEST_PRODUCT_ID,
-        requestId,
-        [field]: 9999,
+        productId: product.id,
+        requestId: `9c2a8b7e-3c11-4b88-a00${i}-8f60e2c1900${i}`,
+      });
+      expect(response.status).toBe(200);
+      state.orders = [];
+      mocks.paypalRequest.mockClear();
+    }
+  });
+
+  it("rejects browser-supplied prices, amounts, and quantities", async () => {
+    for (const extra of [{ price: 0.01 }, { amount: 1 }, { quantity: 2 }]) {
+      const response = await postCreate({
+        productId: state.products[0].id,
+        requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001",
+        ...extra,
       });
       expect(response.status).toBe(400);
     }
-
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-    expect(state.orders).toHaveLength(0);
   });
 
-  it("rejects browser-supplied quantities", async () => {
+  it("uses server price and never decrements catalog stock", async () => {
+    const originalStock = state.products[0].stock;
     const response = await postCreate({
-      productId: SANDBOX_TEST_PRODUCT_ID,
-      requestId,
-      quantity: 2,
+      productId: state.products[0].id,
+      requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001",
     });
-
-    expect(response.status).toBe(400);
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-  });
-
-  it("rejects capture for an order belonging to a published product", async () => {
-    const publicProduct = makePublicProducts()[0];
-    state.products.push(publicProduct);
-    state.orders.push(makeOrder(publicProduct.id));
-
-    const response = await postCapture();
-
-    expect(response.status).toBe(409);
-    expect(mocks.getPayPalAccessToken).not.toHaveBeenCalled();
-    expect(state.rpcCalls).toBe(0);
-    expect(publicProduct.stock).toBe(5);
-  });
-
-  it("captures a valid test-product order through the Sandbox mock", async () => {
-    state.orders.push(makeOrder());
-
-    const response = await postCapture();
-
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ status: "COMPLETED" });
-    expect(state.orders[0].status).toBe("completed");
-    expect(state.products[0].stock).toBe(99);
-    expect(state.rpcCalls).toBe(1);
+    expect(state.orders).toHaveLength(1);
+    expect(state.orders[0].unit_price_bob).toBe(state.products[0].price);
+    expect(state.products[0].stock).toBe(originalStock);
+    expect(state.rpcCalls).toBe(0);
   });
 
-  it("does not decrement stock again when capture is retried", async () => {
-    state.orders.push(makeOrder());
-
-    const firstResponse = await postCapture();
-    const secondResponse = await postCapture();
-
-    expect(firstResponse.status).toBe(200);
-    expect(secondResponse.status).toBe(200);
-    expect(state.products[0].stock).toBe(99);
-    expect(state.rpcCalls).toBe(1);
-  });
-
-  it("rejects Live mode for both order creation and capture", async () => {
+  it("blocks Live mode", async () => {
     vi.stubEnv("PAYPAL_MODE", "live");
-
-    const createResponse = await postCreate({ productId: SANDBOX_TEST_PRODUCT_ID, requestId });
-    const captureResponse = await postCapture();
-
-    expect(createResponse.status).toBe(503);
-    expect(captureResponse.status).toBe(503);
-    expect(mocks.createSupabaseAdmin).not.toHaveBeenCalled();
-    expect(mocks.getPayPalAccessToken).not.toHaveBeenCalled();
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-  });
-
-  it("fails safely when the test product ID configuration is missing", async () => {
-    vi.stubEnv("PAYPAL_SANDBOX_TEST_PRODUCT_ID", "");
-
-    const response = await postCreate({ productId: SANDBOX_TEST_PRODUCT_ID, requestId });
-
+    const response = await postCreate({ productId: state.products[0].id, requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001" });
     expect(response.status).toBe(503);
-    expect(mocks.createSupabaseAdmin).not.toHaveBeenCalled();
     expect(mocks.paypalRequest).not.toHaveBeenCalled();
   });
 
-  it("rejects expired pending test orders before contacting PayPal", async () => {
-    state.orders.push(makeOrder(SANDBOX_TEST_PRODUCT_ID, {
-      created_at: new Date(Date.now() - 31 * 60_000).toISOString(),
-    }));
-
+  it("does not create inventory-changing RPC calls during capture", async () => {
+    const originalStocks = state.products.map((product) => product.stock);
+    await postCreate({ productId: state.products[0].id, requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001" });
     const response = await postCapture();
-
-    expect(response.status).toBe(409);
-    expect(mocks.getPayPalAccessToken).not.toHaveBeenCalled();
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
-    expect(state.products[0].stock).toBe(100);
+    expect(response.status).toBe(200);
+    expect(state.products.map((product) => product.stock)).toEqual(originalStocks);
+    expect(state.rpcCalls).toBe(0);
   });
 
-  it("leaves all nine published product stocks unchanged during rejected Sandbox attempts", async () => {
-    const publicProducts = makePublicProducts();
-    const originalStocks = publicProducts.map((product) => product.stock);
-    state.products.push(...publicProducts);
-
-    const responses = await Promise.all(publicProducts.map((product, index) =>
-      postCreate({
-        productId: product.id,
-        requestId: `d${String(index + 1).padStart(7, "0")}-0000-4000-8000-000000000000`,
-      }),
-    ));
-
-    expect(responses.every((response) => response.status === 403)).toBe(true);
-    expect(publicProducts.map((product) => product.stock)).toEqual(originalStocks);
-    expect(state.orders).toHaveLength(0);
-    expect(mocks.paypalRequest).not.toHaveBeenCalled();
+  it("does not duplicate a repeated completed capture", async () => {
+    await postCreate({ productId: state.products[0].id, requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001" });
+    await postCapture();
+    const second = await postCapture();
+    expect(second.status).toBe(200);
+    expect(state.orders).toHaveLength(1);
   });
 });

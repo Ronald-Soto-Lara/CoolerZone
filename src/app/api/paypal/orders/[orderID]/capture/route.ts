@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
 import {
   createSupabaseAdmin,
   SupabaseAdminConfigurationError,
@@ -13,24 +12,22 @@ import {
   paypalRequest,
   type PayPalCapture,
   type PayPalOrder,
-  type PayPalRefund,
 } from "@/lib/paypal-server";
 import {
   getSandboxTestProductId,
-  isAuthorizedSandboxOrder,
+  isAllowedSandboxProduct,
   isFreshSandboxOrder,
-  isSandboxTestProduct,
+  isAuthorizedSandboxOrder,
 } from "@/lib/paypal-sandbox";
 
 export const runtime = "nodejs";
 
-type OrderRecord = {
+type SandboxOrderRecord = {
   id: string;
   request_id: string;
   paypal_order_id: string;
-  paypal_capture_id: string | null;
   paypal_capture_request_id: string;
-  paypal_refund_request_id: string;
+  paypal_capture_id: string | null;
   product_id: string;
   product_name: string;
   quantity: number;
@@ -42,34 +39,50 @@ type OrderRecord = {
   created_at: string;
 };
 
-type FinalizeResult = {
-  order_status: string;
-  order_id: string;
-};
-
-function revalidateCatalog() {
-  revalidatePath("/", "page");
-  revalidatePath("/productos/[slug]", "page");
+function captureError(error: unknown) {
+  if (error instanceof SupabaseAdminConfigurationError) {
+    return NextResponse.json({ error: "No se pudo confirmar la simulación por una configuración temporal." }, { status: 503 });
+  }
+  if (error instanceof PayPalConfigurationError) {
+    return NextResponse.json({ error: "La configuración Sandbox no está disponible." }, { status: 503 });
+  }
+  if (error instanceof PayPalAuthenticationError) {
+    return NextResponse.json({ error: "Las credenciales Sandbox no pudieron autenticarse." }, { status: 502 });
+  }
+  if (error instanceof PayPalApiError) {
+    console.error("PayPal Sandbox API falló al capturar.", {
+      status: error.status,
+      name: error.paypalName,
+      debugId: error.debugId,
+    });
+    return NextResponse.json({ error: "No se pudo confirmar la simulación. Reintenta." }, { status: 502 });
+  }
+  console.error("PayPal Sandbox capture:", error);
+  return NextResponse.json(
+    { error: error instanceof Error ? error.message : "No se pudo confirmar la simulación." },
+    { status: 500 },
+  );
 }
 
-function extractCapture(paypalOrder: PayPalOrder): PayPalCapture | null {
-  return paypalOrder.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
+function extractCapture(order: PayPalOrder): PayPalCapture | null {
+  return order.purchase_units?.[0]?.payments?.captures?.[0] ?? null;
 }
 
-function amountMatches(amount: { currency_code?: string; value?: string } | undefined, order: OrderRecord) {
+function amountMatches(
+  amount: { currency_code?: string; value?: string } | undefined,
+  order: SandboxOrderRecord,
+) {
   return (
-    amount?.currency_code === order.currency_code &&
+    amount?.currency_code === "USD" &&
     typeof amount.value === "string" &&
     Number.isFinite(Number(amount.value)) &&
     Number(amount.value).toFixed(2) === Number(order.amount_usd).toFixed(2)
   );
 }
 
-function validatePayPalOrder(paypalOrder: PayPalOrder, order: OrderRecord) {
-  const purchaseUnits = paypalOrder.purchase_units;
-  if (!purchaseUnits || purchaseUnits.length !== 1) return false;
-  const [unit] = purchaseUnits;
-
+function validatePayPalOrder(paypalOrder: PayPalOrder, order: SandboxOrderRecord) {
+  if (paypalOrder.purchase_units?.length !== 1) return false;
+  const unit = paypalOrder.purchase_units[0];
   return Boolean(
     unit.custom_id === order.product_id &&
     unit.reference_id === order.product_id &&
@@ -77,141 +90,16 @@ function validatePayPalOrder(paypalOrder: PayPalOrder, order: OrderRecord) {
   );
 }
 
-async function finalizeOrder(
-  supabase: ReturnType<typeof createSupabaseAdmin>,
-  order: OrderRecord,
-  capture: PayPalCapture,
-  payer: PayPalOrder["payer"],
-) {
-  if (!capture.id || capture.status !== "COMPLETED" || !amountMatches(capture.amount, order)) {
-    throw new Error("PayPal no confirmó una captura completa con el monto esperado.");
-  }
-
-  const payerName = [payer?.name?.given_name, payer?.name?.surname].filter(Boolean).join(" ") || null;
-  const { data, error } = await supabase.rpc("finalize_paypal_order", {
-    p_paypal_order_id: order.paypal_order_id,
-    p_capture_id: capture.id,
-    p_payer_name: payerName,
-    p_payer_email: payer?.email_address ?? null,
-  });
-
-  if (error) {
-    console.error("No se pudo registrar el pago ni actualizar el inventario:", error.message);
-    throw new Error("PayPal confirmó el pago, pero la tienda no pudo finalizar la orden. Reintenta la confirmación.");
-  }
-
-  const result = (Array.isArray(data) ? data[0] : data) as FinalizeResult | null;
-  if (!result?.order_status || !result.order_id) {
-    throw new Error("Supabase devolvió un resultado inválido al finalizar la orden.");
-  }
-  return result.order_status;
-}
-
-async function processRefund(
-  supabase: ReturnType<typeof createSupabaseAdmin>,
-  order: OrderRecord,
-  accessToken: string,
-) {
-  if (!order.paypal_capture_id) {
-    throw new Error("La orden requiere reembolso, pero no tiene un identificador de captura.");
-  }
-
-  const refund = await paypalRequest<PayPalRefund>(
-    `/v2/payments/captures/${encodeURIComponent(order.paypal_capture_id)}/refund`,
-    accessToken,
-    {
-      method: "POST",
-      headers: { "PayPal-Request-Id": order.paypal_refund_request_id },
-      body: JSON.stringify({}),
-    },
-  );
-
-  if (refund.status !== "COMPLETED" || !refund.id) {
-    return false;
-  }
-
-  const { error } = await supabase.rpc("finalize_paypal_refund", {
-    p_paypal_order_id: order.paypal_order_id,
-    p_refund_id: refund.id,
-  });
-  if (error) {
-    console.error("PayPal reembolsó el pago, pero Supabase no pudo actualizar la orden:", error.message);
-    throw new Error("PayPal reembolsó el pago, pero la tienda no pudo actualizar el estado de la orden.");
-  }
-  return true;
-}
-
-async function refundPendingResponse(
-  supabase: ReturnType<typeof createSupabaseAdmin>,
-  order: OrderRecord,
-  accessToken: string,
-) {
-  try {
-    const refunded = await processRefund(supabase, order, accessToken);
-    if (refunded) {
-      return NextResponse.json({
-        status: "REFUNDED",
-        orderId: order.id,
-        message: "El producto se quedó sin stock; PayPal completó el reembolso.",
-      });
-    }
-  } catch (error) {
-    console.error("No se pudo completar el reembolso automático de PayPal:", error);
-  }
-
-  return NextResponse.json(
-    { error: "El pago se realizó, pero el reembolso sigue pendiente. Contacta a la tienda con tu orden." },
-    { status: 503 },
-  );
-}
-
-function captureErrorResponse(error: unknown) {
-  if (error instanceof SupabaseAdminConfigurationError) {
-    console.error("PayPal capture: configuración de Supabase incompleta.", error.message);
-    return NextResponse.json(
-      { error: "No se pudo confirmar el pago por una configuración temporal del servidor." },
-      { status: 503 },
-    );
-  }
-  if (error instanceof PayPalConfigurationError) {
-    console.error("PayPal capture: configuración incompleta.", error.message);
-    return NextResponse.json(
-      { error: "No se pudo confirmar el pago por una configuración temporal del servidor." },
-      { status: 503 },
-    );
-  }
-  if (error instanceof PayPalAuthenticationError) {
-    return NextResponse.json({ error: error.message }, { status: 502 });
-  }
-  if (error instanceof PayPalApiError) {
-    console.error("PayPal API no pudo confirmar la orden.", {
-      status: error.status,
-      name: error.paypalName,
-      debugId: error.debugId,
-    });
-    return NextResponse.json(
-      { error: "No se pudo confirmar el pago. Reintenta; no vuelvas a iniciar una compra nueva." },
-      { status: 502 },
-    );
-  }
-
-  console.error("PayPal capture:", error);
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : "No se pudo confirmar el pago." },
-    { status: 500 },
-  );
-}
-
 export async function POST(
   _request: Request,
   { params }: { params: Promise<{ orderID: string }> },
 ) {
-  let sandboxProductId: string;
+  let hiddenProductId: string;
   try {
     assertSandboxMode();
-    sandboxProductId = getSandboxTestProductId();
+    hiddenProductId = getSandboxTestProductId();
   } catch (error) {
-    return captureErrorResponse(error);
+    return captureError(error);
   }
 
   const { orderID } = await params;
@@ -222,110 +110,73 @@ export async function POST(
   try {
     const supabase = createSupabaseAdmin();
     const { data: order, error: orderError } = await supabase
-      .from("orders")
-      .select("id, request_id, paypal_order_id, paypal_capture_id, paypal_capture_request_id, paypal_refund_request_id, product_id, product_name, quantity, unit_price_bob, exchange_rate, amount_usd, currency_code, status, created_at")
+      .from("paypal_sandbox_orders")
+      .select("id, request_id, paypal_order_id, paypal_capture_request_id, paypal_capture_id, product_id, product_name, quantity, unit_price_bob, exchange_rate, amount_usd, currency_code, status, created_at")
       .eq("paypal_order_id", orderID)
-      .maybeSingle<OrderRecord>();
+      .maybeSingle<SandboxOrderRecord>();
 
     if (orderError) {
-      console.error("No se pudo consultar la orden:", orderError.message);
-      throw new Error("No se pudo buscar la orden en Supabase. Comprueba que la migración de pedidos esté aplicada.");
+      console.error("No se pudo consultar la simulación:", orderError.message);
+      throw new Error("Falta aplicar la migración de registros Sandbox.");
     }
-    if (!order) {
-      return NextResponse.json({ error: "Orden no encontrada." }, { status: 404 });
-    }
+    if (!order) return NextResponse.json({ error: "Simulación no encontrada." }, { status: 404 });
 
-    if (
-      order.product_id !== sandboxProductId ||
-      order.quantity !== 1 ||
-      order.currency_code !== "USD"
-    ) {
-      return NextResponse.json(
-        { error: "Esta orden no pertenece al producto autorizado para la demostración Sandbox." },
-        { status: 409 },
-      );
+    if (order.status === "completed" && order.paypal_capture_id) {
+      return NextResponse.json({ status: "COMPLETED", orderId: order.id, captureId: order.paypal_capture_id });
+    }
+    if (order.status !== "pending") {
+      return NextResponse.json({ error: "La simulación ya no está pendiente." }, { status: 409 });
+    }
+    if (order.quantity !== 1 || order.currency_code !== "USD") {
+      return NextResponse.json({ error: "Los datos de cantidad o moneda no son válidos." }, { status: 409 });
+    }
+    if (!isFreshSandboxOrder(order.created_at)) {
+      return NextResponse.json({ error: "La simulación venció. Inicia otra compra." }, { status: 409 });
     }
 
     const { data: product, error: productError } = await supabase
       .from("products")
       .select("id, name, slug, price, stock, published")
-      .eq("id", sandboxProductId)
+      .eq("id", order.product_id)
       .maybeSingle();
 
     if (productError) {
-      console.error("No se pudo validar el producto para la captura:", productError.message);
-      return NextResponse.json(
-        { error: "No se pudo verificar el producto de demostración." },
-        { status: 503 },
-      );
+      console.error("No se pudo revalidar el producto:", productError.message);
+      return NextResponse.json({ error: "No se pudo verificar el producto." }, { status: 503 });
     }
-    if (!isSandboxTestProduct(product, sandboxProductId)) {
+    if (!product || !isAllowedSandboxProduct(product, hiddenProductId)) {
+      return NextResponse.json({ error: "El producto ya no está autorizado." }, { status: 409 });
+    }
+    if (product.stock <= 0) {
+      return NextResponse.json({ error: "El producto no está disponible." }, { status: 409 });
+    }
+
+    const exchangeRate = Number(process.env.PAYPAL_BOB_TO_USD_RATE);
+    if (
+      !isAuthorizedSandboxOrder(order, product, hiddenProductId, exchangeRate) &&
+      !(product.published && isAuthorizedSandboxOrder(order, product, hiddenProductId, exchangeRate))
+    ) {
       return NextResponse.json(
-        { error: "El producto de demostración ya no está autorizado." },
+        { error: "El monto o los datos guardados no coinciden con el producto." },
         { status: 409 },
       );
-    }
-
-    if (order.status === "completed") {
-      revalidateCatalog();
-      return NextResponse.json({ status: "COMPLETED", orderId: order.id });
-    }
-    if (order.status === "refunded") {
-      return NextResponse.json({
-        status: "REFUNDED",
-        orderId: order.id,
-        message: "El pago fue reembolsado porque el producto ya no tenía stock.",
-      });
-    }
-
-    if (order.status !== "pending" && order.status !== "refund_pending") {
-      return NextResponse.json({ error: "La orden no está disponible para confirmar." }, { status: 409 });
-    }
-
-    if (order.status === "pending") {
-      const exchangeRate = Number(process.env.PAYPAL_BOB_TO_USD_RATE);
-      if (
-        !Number.isFinite(exchangeRate) ||
-        exchangeRate <= 0 ||
-        !isAuthorizedSandboxOrder(order, product, sandboxProductId, exchangeRate)
-      ) {
-        return NextResponse.json(
-          { error: "Los datos guardados de la orden no coinciden con el producto Sandbox autorizado." },
-          { status: 409 },
-        );
-      }
-      if (!isFreshSandboxOrder(order.created_at)) {
-        return NextResponse.json(
-          { error: "La orden de demostración venció. Inicia una nueva compra Sandbox." },
-          { status: 409 },
-        );
-      }
     }
 
     const accessToken = await getPayPalAccessToken();
-    if (order.status === "refund_pending") {
-      return refundPendingResponse(supabase, order, accessToken);
-    }
-
-    const currentOrder = await paypalRequest<PayPalOrder>(
+    let paypalOrder = await paypalRequest<PayPalOrder>(
       `/v2/checkout/orders/${encodeURIComponent(orderID)}`,
       accessToken,
     );
-    if (!validatePayPalOrder(currentOrder, order)) {
-      return NextResponse.json(
-        { error: "El monto o el producto de la orden no coincide con la compra registrada." },
-        { status: 409 },
-      );
+    if (!validatePayPalOrder(paypalOrder, order)) {
+      return NextResponse.json({ error: "PayPal no confirmó el producto ni el monto esperado." }, { status: 409 });
     }
 
-    let capturedOrder = currentOrder;
-    if (currentOrder.status !== "COMPLETED") {
-      if (currentOrder.status !== "APPROVED") {
-        return NextResponse.json({ error: "PayPal todavía no ha aprobado esta orden." }, { status: 409 });
+    if (paypalOrder.status !== "COMPLETED") {
+      if (paypalOrder.status !== "APPROVED") {
+        return NextResponse.json({ error: "PayPal todavía no aprobó la simulación." }, { status: 409 });
       }
-
       try {
-        capturedOrder = await paypalRequest<PayPalOrder>(
+        paypalOrder = await paypalRequest<PayPalOrder>(
           `/v2/checkout/orders/${encodeURIComponent(orderID)}/capture`,
           accessToken,
           {
@@ -334,37 +185,50 @@ export async function POST(
             body: JSON.stringify({}),
           },
         );
-      } catch (captureError) {
-        if (!(captureError instanceof PayPalApiError)) throw captureError;
-        capturedOrder = await paypalRequest<PayPalOrder>(
+      } catch (error) {
+        if (!(error instanceof PayPalApiError)) throw error;
+        paypalOrder = await paypalRequest<PayPalOrder>(
           `/v2/checkout/orders/${encodeURIComponent(orderID)}`,
           accessToken,
         );
       }
     }
 
-    if (capturedOrder.status !== "COMPLETED" || !validatePayPalOrder(capturedOrder, order)) {
+    if (paypalOrder.status !== "COMPLETED" || !validatePayPalOrder(paypalOrder, order)) {
       return NextResponse.json({ error: "PayPal aún no confirmó el pago completo." }, { status: 409 });
     }
-
-    const capture = extractCapture(capturedOrder);
-    if (!capture) {
-      throw new Error("PayPal confirmó la orden sin devolver los detalles de captura.");
-    }
-    const finalStatus = await finalizeOrder(supabase, order, capture, capturedOrder.payer);
-
-    if (finalStatus === "refund_pending") {
-      const orderWithCapture = { ...order, paypal_capture_id: capture?.id ?? null };
-      return refundPendingResponse(supabase, orderWithCapture, accessToken);
+    const capture = extractCapture(paypalOrder);
+    if (!capture?.id || capture.status !== "COMPLETED" || !amountMatches(capture.amount, order)) {
+      return NextResponse.json({ error: "La captura Sandbox no pudo verificarse." }, { status: 409 });
     }
 
-    revalidateCatalog();
+    const payerName = [paypalOrder.payer?.name?.given_name, paypalOrder.payer?.name?.surname]
+      .filter(Boolean)
+      .join(" ") || null;
+    const { error: updateError } = await supabase
+      .from("paypal_sandbox_orders")
+      .update({
+        status: "completed",
+        paypal_capture_id: capture.id,
+        payer_name: payerName,
+        payer_email: paypalOrder.payer?.email_address ?? null,
+        completed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", order.id)
+      .eq("status", "pending");
+
+    if (updateError) {
+      console.error("No se pudo registrar la captura Sandbox:", updateError.message);
+      throw new Error("PayPal confirmó la simulación, pero el registro no pudo guardarse.");
+    }
+
     return NextResponse.json({
       status: "COMPLETED",
       orderId: order.id,
-      captureId: capture?.id,
+      captureId: capture.id,
     });
   } catch (error) {
-    return captureErrorResponse(error);
+    return captureError(error);
   }
 }

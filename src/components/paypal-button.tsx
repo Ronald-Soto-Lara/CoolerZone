@@ -116,7 +116,7 @@ export function PayPalButton({ product }: { product: Product }) {
       setMessage({
         text: result.status === "REFUNDED"
           ? `${result.message ?? "El pago fue reembolsado."} Referencia: ${result.orderId ?? orderID}.`
-          : `Pago completado y pedido registrado. Identificador: ${result.orderId ?? orderID}.`,
+          : `Simulación Sandbox completada. No se realizó un cobro real ni se modificó el stock. Referencia: ${result.orderId ?? orderID}.`,
         type: result.status === "REFUNDED" ? "pending" : "success",
       });
     } catch (error) {

@@ -106,7 +106,7 @@ export function Catalog({ products }: { products: Product[] }) {
                   onClick={() => trackProductSelection(product, "Catálogo CoolerZone")}
                 >
                   {product.image_url ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized /> : <span className="image-placeholder">CoolerZone</span>}
-                  {product.stock <= 0 && <span className="stock-badge">Agotado</span>}
+                  <span className={product.stock > 0 ? "stock-badge stock-badge-in" : "stock-badge"}>{product.stock > 0 ? "Disponible" : "Agotado"}</span>
                 </Link>
                 <div className="product-card-body">
                   <p className="product-category">{product.category ?? "Accesorios"}</p>

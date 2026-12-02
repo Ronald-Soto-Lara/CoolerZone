@@ -1,4 +1,5 @@
-    import { ArrowUpRight, MessageCircle, ShieldCheck, Truck } from "lucide-react";
+    import Image from "next/image";
+    import { ArrowUpRight, MessageCircle, ShieldCheck, PackageCheck, Headphones } from "lucide-react";
     import { Catalog } from "@/components/catalog";
     import { TrackedAnchor } from "@/components/analytics";
     import { SiteFooter } from "@/components/site-footer";
@@ -36,25 +37,36 @@
           <main>
             <section className="hero shell">
               <div className="hero-copy">
-                <p className="eyebrow">CoolerZone Bolivia / Gaming gear</p>
-                <h1>Juega más. <span>Calienta menos.</span></h1>
-                <p className="hero-description">Coolers para celular y accesorios que acompañan tus partidas largas, tus streams y cada victoria.</p>
+                <p className="eyebrow"><span className="eyebrow-dot" /> CoolerZone Bolivia</p>
+                <h1>Enfría tu móvil.<br /><span>Eleva tu juego.</span></h1>
+                <p className="hero-description">Coolers y accesorios seleccionados para partidas más largas, transmisión estable y un setup gamer listo para competir.</p>
                 <div className="hero-actions">
-                  <TrackedAnchor className="button button-primary" href="#catalogo" analyticsEvent="navigation_click" analyticsParameters={{ destination: "catalog" }}>Explorar catálogo <ArrowUpRight size={18} /></TrackedAnchor>
+                  <TrackedAnchor className="button button-primary" href="#catalogo" analyticsEvent="navigation_click" analyticsParameters={{ destination: "catalog" }}>Ver productos <ArrowUpRight size={18} /></TrackedAnchor>
                   {whatsappUrl && <TrackedAnchor className="button button-ghost" href={whatsappUrl} target="_blank" rel="noreferrer" analyticsEvent="contact_click" analyticsParameters={{ contact_method: "whatsapp" }}><MessageCircle size={18} /> Consultar por WhatsApp</TrackedAnchor>}
                 </div>
+                <div className="hero-metric" aria-label="Catálogo disponible">
+                  <strong>{String(products.length).padStart(2, "0")}</strong>
+                  <span>productos publicados<br />en el catálogo</span>
+                </div>
               </div>
-              <div className="hero-art" aria-label="CoolerZone para setups gaming" role="img">
-                <div className="hero-art-label">COOL<br />YOUR<br />GAME</div>
-                <div className="hero-ring" />
-                <div className="hero-device"><span>ICE<br />MODE</span></div>
-                <div className="hero-sticker">CZ<br /><small>01</small></div>
+              <div className="hero-showcase" aria-label="Selección destacada de CoolerZone">
+                <div className="hero-grid-pattern" />
+                <span className="hero-index">CZ / {String(products.length).padStart(2, "0")}</span>
+                {products[0]?.image_url ? (
+                  <Image className="hero-product-image" src={products[0].image_url} alt={products[0].name} fill sizes="(max-width: 800px) 100vw, 46vw" unoptimized priority />
+                ) : (
+                  <div className="hero-device"><span>COOL<br />ZONE</span></div>
+                )}
+                <div className="hero-product-caption">
+                  <span>Producto destacado</span>
+                  <strong>{products[0]?.name ?? "CoolerZone"}</strong>
+                </div>
               </div>
             </section>
-            <section className="trust-strip shell" aria-label="Beneficios CoolerZone">
-              <div><ShieldCheck size={20} /><span>Productos seleccionados</span></div>
-              <div><Truck size={20} /><span>Envíos en Bolivia</span></div>
-              <div><MessageCircle size={20} /><span>Atención directa</span></div>
+            <section className="trust-strip shell" id="ventajas" aria-label="Beneficios CoolerZone">
+              <div><ShieldCheck size={21} /><span><strong>Selección cuidada</strong><small>Modelos para cada setup</small></span></div>
+              <div><PackageCheck size={21} /><span><strong>Catálogo actualizado</strong><small>Disponibilidad visible</small></span></div>
+              <div><Headphones size={21} /><span><strong>Atención directa</strong><small>Consulta por WhatsApp</small></span></div>
             </section>
             <Catalog products={products} />
             <section className="contact-band shell">
