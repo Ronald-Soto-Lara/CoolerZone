@@ -105,7 +105,7 @@ export async function POST(request: Request) {
     if (existingError) {
       console.error("No existe el registro Sandbox:", existingError.message);
       return NextResponse.json(
-        { error: "Falta aplicar la migración local de registros Sandbox." },
+        { error: "El registro de demostración aún no está preparado. La compra se mantiene suspendida." },
         { status: 503 },
       );
     }

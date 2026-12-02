@@ -108,6 +108,63 @@ button, input, select { font: inherit; }
 .sandbox-only-note { max-width: 420px; margin-top: 22px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .sandbox-checkout { max-width: 420px; margin-top: 22px; padding: 16px; border: 1px solid var(--line); background: #f7f6f1; }
 .sandbox-checkout-note { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.product-price-pending { color: #168bd2; font-size: 16px; }
+.reference-product-details {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  max-width: 520px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #edf7fb;
+  color: var(--muted);
+  font-size: 13px;
+}
+.reference-status {
+  color: var(--ink);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.reference-image-placeholder,
+.reference-detail-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 300px;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(56,215,255,.20), transparent 24%),
+    linear-gradient(145deg, #edf4f7, #dde8ed);
+  color: var(--ink);
+  text-align: center;
+}
+.reference-image-placeholder span,
+.reference-detail-placeholder span {
+  display: grid;
+  place-items: center;
+  width: 82px;
+  height: 82px;
+  border: 1px solid #b6ccd8;
+  border-radius: 50%;
+  background: var(--white);
+  font-size: 21px;
+  font-weight: 900;
+  letter-spacing: -.04em;
+  box-shadow: 0 12px 30px rgba(9,24,39,.08);
+}
+.reference-image-placeholder small,
+.reference-detail-placeholder small {
+  margin-top: -90px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+.reference-detail-placeholder { min-height: 580px; }
+.reference-detail-placeholder small { margin-top: -220px; }
 .sandbox-demo { min-height: 60vh; padding-top: 60px; padding-bottom: 90px; }
 .sandbox-demo-card, .sandbox-demo-message { max-width: 680px; margin: 24px auto 0; padding: 32px; border: 1px solid var(--line); background: var(--white); }
 .sandbox-demo-card h1, .sandbox-demo-message h1 { margin-top: 12px; font-size: clamp(34px, 5vw, 56px); line-height: .98; letter-spacing: -.06em; }

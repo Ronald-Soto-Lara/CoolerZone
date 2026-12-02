@@ -117,7 +117,7 @@ export async function POST(
 
     if (orderError) {
       console.error("No se pudo consultar la simulación:", orderError.message);
-      throw new Error("Falta aplicar la migración de registros Sandbox.");
+      throw new Error("El registro de demostración aún no está preparado.");
     }
     if (!order) return NextResponse.json({ error: "Simulación no encontrada." }, { status: 404 });
 

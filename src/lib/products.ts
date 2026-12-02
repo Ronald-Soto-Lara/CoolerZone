@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { getCatalogReferenceProduct } from "./catalog-expansion";
 
 export type Product = {
   id: string;
@@ -13,6 +14,10 @@ export type Product = {
   published: boolean;
   created_at: string;
   updated_at: string;
+  source_url?: string;
+  cooling_type?: string;
+  mount_type?: string;
+  reference_status?: "Información pendiente";
 };
 
 const missingSupabaseConfig =
@@ -39,6 +44,9 @@ export async function getPublishedProducts() {
 }
 
 export async function getPublishedProduct(slug: string) {
+  const reference = getCatalogReferenceProduct(slug);
+  if (reference) return reference;
+
   if (!supabase) {
     console.error(missingSupabaseConfig);
     return null;

@@ -11,21 +11,35 @@ import {
 } from "@/components/analytics";
 import type { Product } from "@/lib/products";
 import { getWhatsAppUrl } from "@/lib/site";
+import { catalogReferenceProducts } from "@/lib/catalog-expansion";
 
 const formatPrice = (price: number) => `Bs ${price.toFixed(2)}`;
 
 export function Catalog({ products }: { products: Product[] }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("Todas");
-  const categories = ["Todas", ...new Set(products.map((product) => product.category).filter(Boolean) as string[])];
+  const [brand, setBrand] = useState("Todas");
+  const [mountType, setMountType] = useState("Todas");
+  const [coolingType, setCoolingType] = useState("Todos");
+  const catalogProducts = useMemo(
+    () => [...products, ...catalogReferenceProducts] as Product[],
+    [products],
+  );
+  const categories = ["Todas", ...new Set(catalogProducts.map((product) => product.category).filter(Boolean) as string[])];
+  const brands = ["Todas", ...new Set(catalogProducts.map((product) => product.brand).filter(Boolean) as string[])];
+  const mountTypes = ["Todas", ...new Set(catalogProducts.map((product) => product.mount_type).filter(Boolean) as string[])];
+  const coolingTypes = ["Todos", ...new Set(catalogProducts.map((product) => product.cooling_type).filter(Boolean) as string[])];
   const filteredProducts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    return products.filter((product) => {
-      const matchesQuery = !normalizedQuery || `${product.name} ${product.brand ?? ""} ${product.description ?? ""}`.toLowerCase().includes(normalizedQuery);
+    return catalogProducts.filter((product) => {
+      const matchesQuery = !normalizedQuery || `${product.name} ${product.brand ?? ""} ${product.description ?? ""} ${product.cooling_type ?? ""}`.toLowerCase().includes(normalizedQuery);
       const matchesCategory = category === "Todas" || product.category === category;
-      return matchesQuery && matchesCategory;
+      const matchesBrand = brand === "Todas" || product.brand === brand;
+      const matchesMount = mountType === "Todas" || product.mount_type === mountType;
+      const matchesCooling = coolingType === "Todos" || product.cooling_type === coolingType;
+      return matchesQuery && matchesCategory && matchesBrand && matchesMount && matchesCooling;
     });
-  }, [category, products, query]);
+  }, [brand, catalogProducts, category, coolingType, mountType, query]);
   const searchResultsRef = useRef(filteredProducts.length);
 
   useEffect(() => {
@@ -93,11 +107,30 @@ export function Catalog({ products }: { products: Product[] }) {
             {categories.map((option) => <option key={option}>{option}</option>)}
           </select>
         </label>
+        <label className="category-select">
+          <span className="sr-only">Filtrar por marca</span>
+          <select value={brand} onChange={(event) => setBrand(event.target.value)}>
+            {brands.map((option) => <option key={option}>{option}</option>)}
+          </select>
+        </label>
+        <label className="category-select">
+          <span className="sr-only">Filtrar por montaje</span>
+          <select value={mountType} onChange={(event) => setMountType(event.target.value)}>
+            {mountTypes.map((option) => <option key={option}>{option}</option>)}
+          </select>
+        </label>
+        <label className="category-select">
+          <span className="sr-only">Filtrar por refrigeración</span>
+          <select value={coolingType} onChange={(event) => setCoolingType(event.target.value)}>
+            {coolingTypes.map((option) => <option key={option}>{option}</option>)}
+          </select>
+        </label>
       </div>
       {filteredProducts.length > 0 ? (
         <div className="product-grid">
           {filteredProducts.map((product) => {
             const whatsappUrl = getWhatsAppUrl(product.name);
+            const isReference = product.reference_status === "Información pendiente";
             return (
               <article className="product-card" key={product.id}>
                 <Link
@@ -105,8 +138,17 @@ export function Catalog({ products }: { products: Product[] }) {
                   href={`/productos/${product.slug}`}
                   onClick={() => trackProductSelection(product, "Catálogo CoolerZone")}
                 >
-                  {product.image_url ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized /> : <span className="image-placeholder">CoolerZone</span>}
-                  <span className={product.stock > 0 ? "stock-badge stock-badge-in" : "stock-badge"}>{product.stock > 0 ? "Disponible" : "Agotado"}</span>
+                  {product.image_url
+                    ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized />
+                    : isReference
+                      ? <div className="reference-image-placeholder" role="img" aria-label={`Imagen pendiente: ${product.name}`}>
+                          <span>{product.brand?.slice(0, 2).toUpperCase() ?? "CZ"}</span>
+                          <small>Imagen pendiente</small>
+                        </div>
+                      : <span className="image-placeholder">CoolerZone</span>}
+                  {isReference
+                    ? <span className="stock-badge">Referencia pendiente</span>
+                    : <span className={product.stock > 0 ? "stock-badge stock-badge-in" : "stock-badge"}>{product.stock > 0 ? "Disponible" : "Agotado"}</span>}
                 </Link>
                 <div className="product-card-body">
                   <p className="product-category">{product.category ?? "Accesorios"}</p>
@@ -118,10 +160,15 @@ export function Catalog({ products }: { products: Product[] }) {
                       {product.name}
                     </Link>
                   </h3>
-                  <p className="product-price">{formatPrice(product.price)}</p>
+                  {isReference
+                    ? <p className="product-price product-price-pending">Precio pendiente</p>
+                    : <p className="product-price">{formatPrice(product.price)}</p>}
                   <div className="product-actions">
                     <Link className="text-link" href={`/productos/${product.slug}`}>Ver detalle</Link>
-                    {whatsappUrl && (
+                    {isReference && product.source_url && (
+                      <a className="text-link" href={product.source_url} target="_blank" rel="noreferrer">Fuente oficial</a>
+                    )}
+                    {!isReference && whatsappUrl && (
                       <a
                         className="icon-action"
                         href={whatsappUrl}

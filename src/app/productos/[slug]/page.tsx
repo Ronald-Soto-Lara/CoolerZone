@@ -10,13 +10,17 @@ import { ProductViewAnalytics, TrackedAnchor } from "@/components/analytics";
 import { getPublishedProduct } from "@/lib/products";
 import { getWhatsAppUrl, siteConfig } from "@/lib/site";
 import { PayPalButton } from "@/components/paypal-button";
+import { catalogReferenceProducts } from "@/lib/catalog-expansion";
 
 type ProductPageProps = { params: Promise<{ slug: string }> };
 
 export async function generateStaticParams() {
   const { getPublishedProducts } = await import("@/lib/products");
   const products = await getPublishedProducts();
-  return products.map((product) => ({ slug: product.slug }));
+  return [
+    ...products.map((product) => ({ slug: product.slug })),
+    ...catalogReferenceProducts.map((product) => ({ slug: product.slug })),
+  ];
 }
 
 export async function generateMetadata({ params }: ProductPageProps): Promise<Metadata> {
@@ -113,24 +117,51 @@ export default async function ProductPage({ params }: ProductPageProps) {
         <Link className="back-link" href="/#catalogo"><ArrowLeft size={17} /> Volver al catálogo</Link>
         <div className="product-detail">
           <div className="detail-image">
-            {product.image_url ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 800px) 100vw, 55vw" unoptimized priority /> : <span className="image-placeholder">CoolerZone</span>}
+            {product.image_url
+              ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 800px) 100vw, 55vw" unoptimized priority />
+              : product.reference_status === "Información pendiente"
+                ? <div className="reference-detail-placeholder" role="img" aria-label={`Imagen pendiente: ${product.name}`}>
+                    <span>{product.brand?.slice(0, 2).toUpperCase() ?? "CZ"}</span>
+                    <small>Imagen correspondiente pendiente de verificación</small>
+                  </div>
+                : <span className="image-placeholder">CoolerZone</span>}
           </div>
           <article className="detail-copy">
             <p className="product-category">{product.category ?? "Accesorios gaming"}</p>
             <h1>{product.name}</h1>
             {product.brand && <p className="detail-brand">{product.brand}</p>}
-            <p className="detail-price">Bs {product.price.toFixed(2)}</p>
+            <p className="detail-price">
+              {product.reference_status === "Información pendiente"
+                ? "Precio pendiente"
+                : `Bs ${product.price.toFixed(2)}`}
+            </p>
             <p className="detail-description">{description}</p>
-            <p className={product.stock > 0 ? "stock-available" : "stock-unavailable"}>{product.stock > 0 ? "Disponible para consulta" : "Sin stock por el momento"}</p>
-            <section className="sandbox-checkout" aria-label="Demostración de compra PayPal Sandbox">
-              <p className="sandbox-checkout-note">
-                Demostración universitaria: el pago es simulado con PayPal Sandbox y no usa dinero real.
-                Esta compra no modifica el stock ni los datos del producto.
-              </p>
-              {product.stock > 0
-                ? <PayPalButton product={product} />
-                : <p className="config-note">El producto no está disponible para una compra Sandbox.</p>}
-            </section>
+            {product.reference_status === "Información pendiente" ? (
+              <div className="reference-product-details">
+                <p className="reference-status">Información pendiente de configuración</p>
+                {product.brand && <p><strong>Marca:</strong> {product.brand}</p>}
+                {product.cooling_type && <p><strong>Refrigeración:</strong> {product.cooling_type}</p>}
+                {product.mount_type && <p><strong>Montaje:</strong> {product.mount_type}</p>}
+                {product.source_url && (
+                  <a className="text-link" href={product.source_url} target="_blank" rel="noreferrer">
+                    Consultar fuente oficial
+                  </a>
+                )}
+              </div>
+            ) : (
+              <>
+                <p className={product.stock > 0 ? "stock-available" : "stock-unavailable"}>{product.stock > 0 ? "Disponible para consulta" : "Sin stock por el momento"}</p>
+                <section className="sandbox-checkout" aria-label="Demostración de compra PayPal Sandbox">
+                  <p className="sandbox-checkout-note">
+                    Demostración universitaria: el pago es simulado con PayPal Sandbox y no usa dinero real.
+                    Esta compra no modifica el stock ni los datos del producto.
+                  </p>
+                  {product.stock > 0
+                    ? <PayPalButton product={product} />
+                    : <p className="config-note">El producto no está disponible para una compra Sandbox.</p>}
+                </section>
+              </>
+            )}
             <div className="detail-actions">
               {whatsappUrl && <TrackedAnchor className="button button-primary" href={whatsappUrl} target="_blank" rel="noreferrer" analyticsEvent="contact_click" analyticsParameters={{ contact_method: "whatsapp", item_id: product.id }}><MessageCircle size={18} /> Consultar por WhatsApp</TrackedAnchor>}
               <ShareButton title={product.name} />
