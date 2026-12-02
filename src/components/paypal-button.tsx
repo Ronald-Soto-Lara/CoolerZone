@@ -35,7 +35,18 @@ export function PayPalButton({ product }: { product: Product }) {
   );
   const [message, setMessage] = useState<{ text: string; type: "success" | "error" | "pending" } | null>(null);
   const [retryOrderId, setRetryOrderId] = useState<string | null>(null);
-  const [isSdkLoading, setIsSdkLoading] = useState(hasPayPalClientConfig);
+  const [availability, setAvailability] = useState<{
+    productId: string;
+    status: "checking" | "available" | "unavailable";
+    reason?: string;
+  }>({
+    productId: product.id,
+    status: hasPayPalClientConfig ? "checking" : "unavailable",
+    reason: hasPayPalClientConfig ? undefined : "configuration",
+  });
+  const availabilityStatus = availability.productId === product.id ? availability.status : "checking";
+  const availabilityReason = availability.productId === product.id ? availability.reason : undefined;
+  const [isSdkLoading, setIsSdkLoading] = useState(false);
   const renderedRef = useRef(false);
   const pendingOrderStorageKey = `coolerzone:paypal:pending-capture:${product.id}`;
 
@@ -157,8 +168,53 @@ export function PayPalButton({ product }: { product: Product }) {
   }, [pendingOrderStorageKey]);
 
   useEffect(() => {
+    let active = true;
+
+    if (!hasPayPalClientConfig) {
+      return () => {
+        active = false;
+      };
+    }
+
+    fetch(`/api/paypal/orders?productId=${encodeURIComponent(product.id)}`, { cache: "no-store" })
+      .then(async (response) => {
+        let result: { available?: boolean; reason?: string } = {};
+        try {
+          result = await response.json();
+        } catch {
+          result = {};
+        }
+
+        if (!active) return;
+        if (response.ok && result.available === true) {
+          setAvailability({ productId: product.id, status: "available" });
+          setIsSdkLoading(true);
+          return;
+        }
+
+        setAvailability({
+          productId: product.id,
+          status: "unavailable",
+          reason: result.reason ?? "server_unavailable",
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setAvailability({
+          productId: product.id,
+          status: "unavailable",
+          reason: "server_unavailable",
+        });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [hasPayPalClientConfig, product.id]);
+
+  useEffect(() => {
     const container = containerRef.current;
-    if (!hasPayPalClientConfig || !clientId || !container) return;
+    if (availabilityStatus !== "available" || !hasPayPalClientConfig || !clientId || !container) return;
     let active = true;
 
     function renderButtons() {
@@ -293,6 +349,7 @@ export function PayPalButton({ product }: { product: Product }) {
     clientId,
     exchangeRate,
     hasPayPalClientConfig,
+    availabilityStatus,
     pendingOrderStorageKey,
     product.brand,
     product.category,
@@ -301,14 +358,33 @@ export function PayPalButton({ product }: { product: Product }) {
     product.price,
   ]);
 
-  if (!hasPayPalClientConfig) {
-    return <p className="config-note">PayPal estará disponible cuando se complete la configuración de pagos.</p>;
-  }
-
   return (
     <div className="paypal-checkout">
-      {isSdkLoading && <p className="payment-status payment-status-pending" role="status">Cargando PayPal Sandbox...</p>}
-      <div ref={containerRef} />
+      {!hasPayPalClientConfig && (
+        <p className="config-note">PayPal Sandbox no está configurado. No se habilitó el checkout.</p>
+      )}
+      {hasPayPalClientConfig && availabilityStatus === "checking" && (
+        <p className="payment-status payment-status-pending" role="status">
+          Verificando que el checkout Sandbox esté listo...
+        </p>
+      )}
+      {hasPayPalClientConfig && availabilityStatus === "unavailable" && (
+        <p className="payment-status payment-status-error" role="alert">
+          {availabilityReason === "records_table"
+            ? "El checkout Sandbox está suspendido porque falta crear el registro separado en Supabase. No se realizó ningún pago. Aplica la migración 20261202000000_create_paypal_sandbox_orders.sql y vuelve a desplegar."
+            : availabilityReason === "product_unavailable"
+              ? "Este producto ya no está publicado o no tiene stock; no se habilitó el checkout."
+              : availabilityReason === "configuration"
+                ? "La configuración Sandbox del servidor no está completa. No se habilitó el checkout."
+                : "No se pudo verificar el checkout Sandbox. Por seguridad, los botones están deshabilitados y no se realizó ningún pago."}
+        </p>
+      )}
+      {availabilityStatus === "available" && (
+        <>
+          {isSdkLoading && <p className="payment-status payment-status-pending" role="status">Cargando PayPal Sandbox...</p>}
+          <div ref={containerRef} />
+        </>
+      )}
       {message && (
         <p
           className={`payment-status ${message.type === "error" ? "payment-status-error" : ""}`}

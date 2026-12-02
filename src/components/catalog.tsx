@@ -12,6 +12,7 @@ import {
 import type { Product } from "@/lib/products";
 import { getWhatsAppUrl } from "@/lib/site";
 import { catalogReferenceProducts } from "@/lib/catalog-expansion";
+import { isDemonstrationProductIllustration } from "@/lib/product-images";
 
 const formatPrice = (price: number) => `Bs ${price.toFixed(2)}`;
 
@@ -131,6 +132,9 @@ export function Catalog({ products }: { products: Product[] }) {
           {filteredProducts.map((product) => {
             const whatsappUrl = getWhatsAppUrl(product.name);
             const isReference = product.reference_status === "Información pendiente";
+            const productPhoto = product.image_url && !isDemonstrationProductIllustration(product.image_url)
+              ? product.image_url
+              : null;
             return (
               <article className="product-card" key={product.id}>
                 <Link
@@ -138,14 +142,14 @@ export function Catalog({ products }: { products: Product[] }) {
                   href={`/productos/${product.slug}`}
                   onClick={() => trackProductSelection(product, "Catálogo CoolerZone")}
                 >
-                  {product.image_url
-                    ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized />
-                    : isReference
-                      ? <div className="reference-image-placeholder" role="img" aria-label={`Imagen pendiente: ${product.name}`}>
+                  {productPhoto
+                    ? <Image src={productPhoto} alt={product.name} fill sizes="(max-width: 700px) 100vw, 33vw" unoptimized />
+                    : (
+                      <div className="reference-image-placeholder" role="img" aria-label={`Fotografía real pendiente: ${product.name}`}>
                           <span>{product.brand?.slice(0, 2).toUpperCase() ?? "CZ"}</span>
-                          <small>Imagen pendiente</small>
+                          <small>{isReference ? "Imagen pendiente" : "Foto real pendiente"}</small>
                         </div>
-                      : <span className="image-placeholder">CoolerZone</span>}
+                    )}
                   {isReference
                     ? <span className="stock-badge">Referencia pendiente</span>
                     : <span className={product.stock > 0 ? "stock-badge stock-badge-in" : "stock-badge"}>{product.stock > 0 ? "Disponible" : "Agotado"}</span>}

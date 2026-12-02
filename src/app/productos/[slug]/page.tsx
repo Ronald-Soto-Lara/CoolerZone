@@ -11,6 +11,7 @@ import { getPublishedProduct } from "@/lib/products";
 import { getWhatsAppUrl, siteConfig } from "@/lib/site";
 import { PayPalButton } from "@/components/paypal-button";
 import { catalogReferenceProducts } from "@/lib/catalog-expansion";
+import { isDemonstrationProductIllustration } from "@/lib/product-images";
 
 type ProductPageProps = { params: Promise<{ slug: string }> };
 
@@ -31,7 +32,7 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
   const description = (
     product.description ?? `${product.name} disponible en CoolerZone Bolivia.`
   ).replace(/\s+/g, " ").trim().slice(0, 160);
-  const imageUrl = product.image_url
+  const imageUrl = product.image_url && !isDemonstrationProductIllustration(product.image_url)
     ? new URL(product.image_url, siteConfig.url).toString()
     : undefined;
   return {
@@ -70,7 +71,7 @@ export default async function ProductPage({ params }: ProductPageProps) {
     "@type": "Product",
     name: product.name,
     description,
-    ...(product.image_url
+    ...(product.image_url && !isDemonstrationProductIllustration(product.image_url)
       ? { image: [new URL(product.image_url, siteConfig.url).toString()] }
       : {}),
     brand: product.brand ? { "@type": "Brand", name: product.brand } : undefined,
@@ -117,14 +118,16 @@ export default async function ProductPage({ params }: ProductPageProps) {
         <Link className="back-link" href="/#catalogo"><ArrowLeft size={17} /> Volver al catálogo</Link>
         <div className="product-detail">
           <div className="detail-image">
-            {product.image_url
+            {product.image_url && !isDemonstrationProductIllustration(product.image_url)
               ? <Image src={product.image_url} alt={product.name} fill sizes="(max-width: 800px) 100vw, 55vw" unoptimized priority />
-              : product.reference_status === "Información pendiente"
-                ? <div className="reference-detail-placeholder" role="img" aria-label={`Imagen pendiente: ${product.name}`}>
+              : (
+                <div className="reference-detail-placeholder" role="img" aria-label={`Fotografía real pendiente: ${product.name}`}>
                     <span>{product.brand?.slice(0, 2).toUpperCase() ?? "CZ"}</span>
-                    <small>Imagen correspondiente pendiente de verificación</small>
+                    <small>{product.reference_status === "Información pendiente"
+                      ? "Imagen correspondiente pendiente de verificación"
+                      : "Fotografía real del modelo pendiente"}</small>
                   </div>
-                : <span className="image-placeholder">CoolerZone</span>}
+              )}
           </div>
           <article className="detail-copy">
             <p className="product-category">{product.category ?? "Accesorios gaming"}</p>

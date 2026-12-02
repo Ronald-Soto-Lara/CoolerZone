@@ -16,10 +16,84 @@ import {
   getSandboxTestProductId,
   isAllowedSandboxProduct,
   isFreshSandboxOrder,
+  isSandboxPayPalConfigurationComplete,
+  isUuid,
   parseSandboxOrderRequest,
 } from "@/lib/paypal-sandbox";
 
 export const runtime = "nodejs";
+
+export async function GET(request: Request) {
+  try {
+    assertSandboxMode();
+    getSandboxTestProductId();
+    if (!isSandboxPayPalConfigurationComplete()) {
+      return NextResponse.json(
+        { available: false, reason: "configuration" },
+        { status: 503 },
+      );
+    }
+  } catch (error) {
+    const response = errorResponse(error);
+    return NextResponse.json(
+      { available: false, reason: "configuration" },
+      { status: response.status },
+    );
+  }
+
+  const productId = new URL(request.url).searchParams.get("productId");
+  if (!isUuid(productId)) {
+    return NextResponse.json(
+      { available: false, reason: "invalid_product" },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const supabase = createSupabaseAdmin();
+    const { error: tableError } = await supabase
+      .from("paypal_sandbox_orders")
+      .select("id")
+      .eq("paypal_order_id", "__availability_check__")
+      .maybeSingle();
+
+    if (tableError) {
+      console.error("La tabla de registros Sandbox no está disponible:", tableError.message);
+      return NextResponse.json(
+        { available: false, reason: "records_table" },
+        { status: 503 },
+      );
+    }
+
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("id, stock, published")
+      .eq("id", productId)
+      .maybeSingle();
+
+    if (productError) {
+      console.error("No se pudo verificar la disponibilidad del producto Sandbox:", productError.message);
+      return NextResponse.json(
+        { available: false, reason: "product_unavailable" },
+        { status: 503 },
+      );
+    }
+    if (!product || !product.published || product.stock <= 0) {
+      return NextResponse.json(
+        { available: false, reason: "product_unavailable" },
+        { status: 409 },
+      );
+    }
+
+    return NextResponse.json({ available: true });
+  } catch (error) {
+    const response = errorResponse(error);
+    return NextResponse.json(
+      { available: false, reason: "server_unavailable" },
+      { status: response.status },
+    );
+  }
+}
 
 type SandboxOrderRecord = {
   request_id: string;

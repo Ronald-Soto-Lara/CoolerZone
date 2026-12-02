@@ -6,9 +6,13 @@
     import { SiteHeader } from "@/components/site-header";
     import { getPublishedProducts } from "@/lib/products";
     import { getWhatsAppUrl, siteConfig } from "@/lib/site";
+    import { isDemonstrationProductIllustration } from "@/lib/product-images";
 
     export default async function Home() {
       const products = await getPublishedProducts();
+      const featuredProduct = products.find(
+        (product) => product.image_url && !isDemonstrationProductIllustration(product.image_url),
+      );
       const whatsappUrl = getWhatsAppUrl();
       const structuredData = [
         {
@@ -52,14 +56,14 @@
               <div className="hero-showcase" aria-label="Selección destacada de CoolerZone">
                 <div className="hero-grid-pattern" />
                 <span className="hero-index">CZ / {String(products.length).padStart(2, "0")}</span>
-                {products[0]?.image_url ? (
-                  <Image className="hero-product-image" src={products[0].image_url} alt={products[0].name} fill sizes="(max-width: 800px) 100vw, 46vw" unoptimized priority />
+                {featuredProduct?.image_url ? (
+                  <Image className="hero-product-image" src={featuredProduct.image_url} alt={featuredProduct.name} fill sizes="(max-width: 800px) 100vw, 46vw" unoptimized priority />
                 ) : (
                   <div className="hero-device"><span>COOL<br />ZONE</span></div>
                 )}
                 <div className="hero-product-caption">
-                  <span>Producto destacado</span>
-                  <strong>{products[0]?.name ?? "CoolerZone"}</strong>
+                  <span>{featuredProduct ? "Producto destacado" : "CoolerZone"}</span>
+                  <strong>{featuredProduct?.name ?? "Fotografía real pendiente"}</strong>
                 </div>
               </div>
             </section>

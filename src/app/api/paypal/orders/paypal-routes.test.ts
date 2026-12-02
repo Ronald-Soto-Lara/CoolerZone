@@ -37,6 +37,7 @@ vi.mock("@/lib/paypal-server", () => ({
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 import { POST as createOrder } from "./route";
+import { GET as checkAvailability } from "./route";
 import { POST as captureOrder } from "./[orderID]/capture/route";
 import { SANDBOX_TEST_PRODUCT_ID } from "@/lib/paypal-sandbox";
 
@@ -58,7 +59,7 @@ type Simulation = {
   status: string;
   created_at: string;
 };
-type State = { products: Product[]; orders: Simulation[]; rpcCalls: number };
+type State = { products: Product[]; orders: Simulation[]; rpcCalls: number; recordsTableAvailable: boolean };
 
 function publicProducts() {
   return Array.from({ length: 9 }, (_, i) => ({
@@ -78,13 +79,16 @@ function makeDatabase(state: State) {
       const builder: {
         select: (columns: string) => typeof builder;
         eq: (column: string, value: string) => typeof builder;
-        maybeSingle: <T>() => Promise<{ data: T | null; error: null }>;
+        maybeSingle: <T>() => Promise<{ data: T | null; error: { message: string } | null }>;
         insert: (record: Record<string, unknown>) => Promise<{ error: { code?: string; message: string } | null }>;
         update: (record: Record<string, unknown>) => typeof builder;
       } = {} as typeof builder;
       builder.select = () => builder;
       builder.eq = (column, value) => { filters[column] = value; return builder; };
       builder.maybeSingle = async <T>() => {
+        if (table === "paypal_sandbox_orders" && !state.recordsTableAvailable) {
+          return { data: null, error: { message: "relation does not exist" } };
+        }
         const rows = table === "products" ? state.products : state.orders;
         const row = rows.find((candidate) =>
           Object.entries(filters).every(([key, value]) =>
@@ -145,6 +149,9 @@ async function postCreate(body: unknown) {
     body: JSON.stringify(body),
   }));
 }
+async function getAvailability(productId: string) {
+  return checkAvailability(new Request(`http://localhost/api/paypal/orders?productId=${productId}`));
+}
 async function postCapture(orderID = paypalOrderId) {
   return captureOrder(new Request(`http://localhost/api/paypal/orders/${orderID}/capture`, { method: "POST" }), {
     params: Promise.resolve({ orderID }),
@@ -159,7 +166,11 @@ describe("catalog Sandbox purchases", () => {
     vi.stubEnv("PAYPAL_MODE", "sandbox");
     vi.stubEnv("PAYPAL_SANDBOX_TEST_PRODUCT_ID", SANDBOX_TEST_PRODUCT_ID);
     vi.stubEnv("PAYPAL_BOB_TO_USD_RATE", "0.1");
-    state = { products: publicProducts(), orders: [], rpcCalls: 0 };
+    vi.stubEnv("PAYPAL_CLIENT_ID", "sandbox-client");
+    vi.stubEnv("NEXT_PUBLIC_PAYPAL_CLIENT_ID", "sandbox-client");
+    vi.stubEnv("PAYPAL_CLIENT_SECRET", "sandbox-secret");
+    vi.stubEnv("NEXT_PUBLIC_PAYPAL_BOB_TO_USD_RATE", "0.1");
+    state = { products: publicProducts(), orders: [], rpcCalls: 0, recordsTableAvailable: true };
     mocks.assertSandboxMode.mockImplementation(() => {
       if (process.env.PAYPAL_MODE !== "sandbox") throw new mocks.PayPalConfigurationError("Live blocked");
     });
@@ -197,6 +208,25 @@ describe("catalog Sandbox purchases", () => {
       state.orders = [];
       mocks.paypalRequest.mockClear();
     }
+  });
+
+  it("keeps the checkout unavailable until the separate Sandbox records table exists", async () => {
+    state.recordsTableAvailable = false;
+    const response = await getAvailability(state.products[0].id);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ available: false, reason: "records_table" });
+    expect(mocks.paypalRequest).not.toHaveBeenCalled();
+  });
+
+  it("reports the checkout ready only for a published product with stock", async () => {
+    const ready = await getAvailability(state.products[0].id);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toEqual({ available: true });
+
+    state.products[0].stock = 0;
+    const unavailable = await getAvailability(state.products[0].id);
+    expect(unavailable.status).toBe(409);
+    expect(await unavailable.json()).toEqual({ available: false, reason: "product_unavailable" });
   });
 
   it("rejects browser-supplied prices, amounts, and quantities", async () => {

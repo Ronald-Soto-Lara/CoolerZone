@@ -24,6 +24,8 @@ Los nuevos registros son referencias locales pendientes de configuración. No ti
 
 No se asignaron fotografías externas ni se descargaron imágenes durante esta segunda revisión. Los registros mantienen marcadores visuales uniformes y no usan una foto que pueda corresponder a otro modelo. Las fotografías encontradas en tiendas reconocidas no se incorporaron porque no se pudo comprobar permiso de reutilización o procedencia oficial exacta.
 
+En los seis productos MEMO con archivos SVG locales, los propios archivos indican que son ilustraciones de demostración y no fotos reales. La interfaz ahora los oculta en el catálogo, la ficha del producto y los metadatos para compartir; se muestra un aviso de fotografía pendiente. No se modificaron los `image_url` ni otros datos de Supabase. Las fotos reales de esos modelos y las de las once referencias nuevas siguen pendientes de una fuente oficial con permiso de uso verificable.
+
 ## Pendientes
 
 - Verificar ficha comercial exacta de cada modelo.
