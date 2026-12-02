@@ -24,19 +24,20 @@ import {
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
+  let authorizedHiddenProductId: string;
   try {
     assertSandboxMode();
-    getSandboxTestProductId();
+    authorizedHiddenProductId = getSandboxTestProductId();
     if (!isSandboxPayPalConfigurationComplete()) {
       return NextResponse.json(
-        { available: false, reason: "configuration" },
+        { sdkAvailable: false, reason: "configuration" },
         { status: 503 },
       );
     }
   } catch (error) {
     const response = errorResponse(error);
     return NextResponse.json(
-      { available: false, reason: "configuration" },
+      { sdkAvailable: false, reason: "configuration" },
       { status: response.status },
     );
   }
@@ -44,13 +45,37 @@ export async function GET(request: Request) {
   const productId = new URL(request.url).searchParams.get("productId");
   if (!isUuid(productId)) {
     return NextResponse.json(
-      { available: false, reason: "invalid_product" },
+      { sdkAvailable: false, reason: "invalid_product" },
       { status: 400 },
     );
   }
 
   try {
     const supabase = createSupabaseAdmin();
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("id, name, slug, price, stock, published")
+      .eq("id", productId)
+      .maybeSingle();
+
+    if (productError) {
+      console.error("No se pudo verificar la disponibilidad del producto Sandbox:", productError.message);
+      return NextResponse.json(
+        { sdkAvailable: false, reason: "product_unavailable" },
+        { status: 503 },
+      );
+    }
+    if (
+      !product ||
+      !isAllowedSandboxProduct(product, authorizedHiddenProductId) ||
+      product.stock <= 0
+    ) {
+      return NextResponse.json(
+        { sdkAvailable: false, reason: "product_unavailable" },
+        { status: 409 },
+      );
+    }
+
     const { error: tableError } = await supabase
       .from("paypal_sandbox_orders")
       .select("id")
@@ -60,36 +85,16 @@ export async function GET(request: Request) {
     if (tableError) {
       console.error("La tabla de registros Sandbox no está disponible:", tableError.message);
       return NextResponse.json(
-        { available: false, reason: "records_table" },
-        { status: 503 },
+        { sdkAvailable: true, checkoutReady: false, reason: "records_table" },
+        { status: 200 },
       );
     }
 
-    const { data: product, error: productError } = await supabase
-      .from("products")
-      .select("id, stock, published")
-      .eq("id", productId)
-      .maybeSingle();
-
-    if (productError) {
-      console.error("No se pudo verificar la disponibilidad del producto Sandbox:", productError.message);
-      return NextResponse.json(
-        { available: false, reason: "product_unavailable" },
-        { status: 503 },
-      );
-    }
-    if (!product || !product.published || product.stock <= 0) {
-      return NextResponse.json(
-        { available: false, reason: "product_unavailable" },
-        { status: 409 },
-      );
-    }
-
-    return NextResponse.json({ available: true });
+    return NextResponse.json({ sdkAvailable: true, checkoutReady: true });
   } catch (error) {
     const response = errorResponse(error);
     return NextResponse.json(
-      { available: false, reason: "server_unavailable" },
+      { sdkAvailable: false, reason: "server_unavailable" },
       { status: response.status },
     );
   }

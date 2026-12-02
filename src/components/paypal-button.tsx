@@ -39,6 +39,7 @@ export function PayPalButton({ product }: { product: Product }) {
     productId: string;
     status: "checking" | "available" | "unavailable";
     reason?: string;
+    checkoutReady?: boolean;
   }>({
     productId: product.id,
     status: hasPayPalClientConfig ? "checking" : "unavailable",
@@ -46,6 +47,7 @@ export function PayPalButton({ product }: { product: Product }) {
   });
   const availabilityStatus = availability.productId === product.id ? availability.status : "checking";
   const availabilityReason = availability.productId === product.id ? availability.reason : undefined;
+  const checkoutReady = availability.productId === product.id && availability.checkoutReady === true;
   const [isSdkLoading, setIsSdkLoading] = useState(false);
   const renderedRef = useRef(false);
   const pendingOrderStorageKey = `coolerzone:paypal:pending-capture:${product.id}`;
@@ -178,7 +180,7 @@ export function PayPalButton({ product }: { product: Product }) {
 
     fetch(`/api/paypal/orders?productId=${encodeURIComponent(product.id)}`, { cache: "no-store" })
       .then(async (response) => {
-        let result: { available?: boolean; reason?: string } = {};
+        let result: { sdkAvailable?: boolean; checkoutReady?: boolean; reason?: string } = {};
         try {
           result = await response.json();
         } catch {
@@ -186,8 +188,13 @@ export function PayPalButton({ product }: { product: Product }) {
         }
 
         if (!active) return;
-        if (response.ok && result.available === true) {
-          setAvailability({ productId: product.id, status: "available" });
+        if (response.ok && result.sdkAvailable === true) {
+          setAvailability({
+            productId: product.id,
+            status: "available",
+            reason: result.reason,
+            checkoutReady: result.checkoutReady === true,
+          });
           setIsSdkLoading(true);
           return;
         }
@@ -324,7 +331,7 @@ export function PayPalButton({ product }: { product: Product }) {
       }
     } else {
       const script = document.createElement("script");
-      script.src = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(clientId)}&currency=USD&intent=capture&components=buttons`;
+      script.src = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(clientId)}&currency=USD&intent=capture&components=buttons&disable-funding=card,credit,paylater`;
       script.async = true;
       script.setAttribute("data-coolerzone-paypal", "true");
       script.onload = renderButtons;
@@ -377,6 +384,12 @@ export function PayPalButton({ product }: { product: Product }) {
               : availabilityReason === "configuration"
                 ? "La configuración Sandbox del servidor no está completa. No se habilitó el checkout."
                 : "No se pudo verificar el checkout Sandbox. Por seguridad, los botones están deshabilitados y no se realizó ningún pago."}
+        </p>
+      )}
+      {availabilityStatus === "available" && !checkoutReady && (
+        <p className="payment-status payment-status-pending" role="status">
+          PayPal Sandbox se muestra, pero no se pueden crear órdenes hasta que el registro separado esté disponible.
+          Aplica la migración 20261202000000_create_paypal_sandbox_orders.sql. No se realizará ningún pago mientras falte.
         </p>
       )}
       {availabilityStatus === "available" && (

@@ -72,6 +72,17 @@ function publicProducts() {
   }));
 }
 
+function sandboxDemoProduct() {
+  return {
+    id: SANDBOX_TEST_PRODUCT_ID,
+    name: "CoolerZone Sandbox Test Product",
+    slug: "coolerzone-sandbox-test",
+    price: 10,
+    stock: 100,
+    published: false,
+  };
+}
+
 function makeDatabase(state: State) {
   return {
     from(table: "products" | "paypal_sandbox_orders") {
@@ -170,7 +181,12 @@ describe("catalog Sandbox purchases", () => {
     vi.stubEnv("NEXT_PUBLIC_PAYPAL_CLIENT_ID", "sandbox-client");
     vi.stubEnv("PAYPAL_CLIENT_SECRET", "sandbox-secret");
     vi.stubEnv("NEXT_PUBLIC_PAYPAL_BOB_TO_USD_RATE", "0.1");
-    state = { products: publicProducts(), orders: [], rpcCalls: 0, recordsTableAvailable: true };
+    state = {
+      products: [...publicProducts(), sandboxDemoProduct()],
+      orders: [],
+      rpcCalls: 0,
+      recordsTableAvailable: true,
+    };
     mocks.assertSandboxMode.mockImplementation(() => {
       if (process.env.PAYPAL_MODE !== "sandbox") throw new mocks.PayPalConfigurationError("Live blocked");
     });
@@ -210,23 +226,53 @@ describe("catalog Sandbox purchases", () => {
     }
   });
 
-  it("keeps the checkout unavailable until the separate Sandbox records table exists", async () => {
+  it("allows the Sandbox button to display while keeping order creation blocked without its records table", async () => {
     state.recordsTableAvailable = false;
     const response = await getAvailability(state.products[0].id);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ available: false, reason: "records_table" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      sdkAvailable: true,
+      checkoutReady: false,
+      reason: "records_table",
+    });
     expect(mocks.paypalRequest).not.toHaveBeenCalled();
+
+    const createResponse = await postCreate({
+      productId: state.products[0].id,
+      requestId: "9c2a8b7e-3c11-4b88-a001-8f60e2c19001",
+    });
+    expect(createResponse.status).toBe(503);
+    expect(mocks.getPayPalAccessToken).not.toHaveBeenCalled();
+    expect(mocks.paypalRequest).not.toHaveBeenCalled();
+    expect(state.orders).toHaveLength(0);
   });
 
   it("reports the checkout ready only for a published product with stock", async () => {
     const ready = await getAvailability(state.products[0].id);
     expect(ready.status).toBe(200);
-    expect(await ready.json()).toEqual({ available: true });
+    expect(await ready.json()).toEqual({ sdkAvailable: true, checkoutReady: true });
 
     state.products[0].stock = 0;
     const unavailable = await getAvailability(state.products[0].id);
     expect(unavailable.status).toBe(409);
-    expect(await unavailable.json()).toEqual({ available: false, reason: "product_unavailable" });
+    expect(await unavailable.json()).toEqual({ sdkAvailable: false, reason: "product_unavailable" });
+  });
+
+  it("allows the exact unpublished Sandbox demo product when it has stock", async () => {
+    const response = await getAvailability(SANDBOX_TEST_PRODUCT_ID);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ sdkAvailable: true, checkoutReady: true });
+  });
+
+  it("never enables the PayPal SDK in Live mode", async () => {
+    vi.stubEnv("PAYPAL_MODE", "live");
+    const response = await getAvailability(state.products[0].id);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      sdkAvailable: false,
+      reason: "configuration",
+    });
+    expect(mocks.paypalRequest).not.toHaveBeenCalled();
   });
 
   it("rejects browser-supplied prices, amounts, and quantities", async () => {
